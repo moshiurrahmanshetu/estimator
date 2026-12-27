@@ -1,0 +1,53 @@
+# Technology decisions — Phase 1
+
+All versions are current stable releases, resolved from the committed lockfiles
+(`Cargo.lock`, `frontend/package-lock.json`).
+
+## Backend / workspace
+
+| Component | Version | Why |
+|---|---|---|
+| Rust toolchain | 1.101.0 stable (x86_64-pc-windows-msvc) | Current stable; MSVC target matches installed VS Build Tools |
+| Cargo workspace | resolver "2", edition 2021 | Single lockfile for all crates |
+| axum | 0.8.9 | Current stable HTTP framework for the web server |
+| tokio | 1.55.0 | Async runtime (features: full) |
+| sqlx | 0.8.6 | Compile-checked SQL; `mysql` feature for server, `sqlite` for desktop — kept separate per crate |
+| serde / serde_json | 1.0.230 / 1.x | Shared response types in `crates/core` |
+| thiserror | 2.x | Typed errors, no `unwrap`/`panic` in production paths |
+| tracing / tracing-subscriber | 0.1 / 0.3 | Structured logging; env-filter controlled |
+| dotenvy | 0.15.7 | `.env` loading for the web server only |
+
+## Desktop
+
+| Component | Version | Why |
+|---|---|---|
+| tauri | 2.13.1 (+ tauri-build 2.8.1) | Current stable Tauri 2; NSIS bundler, offline WebView2 installer mode |
+| @tauri-apps/api | 2.13.0 | Typed `invoke` bridge used by `tauriClient.ts` |
+| @tauri-apps/cli | 2.13.1 (devDependency) | `tauri build` / `tauri dev` / icon generation |
+| tempfile | 3.x (dev-dep) | SQLite first-run migration tests |
+
+## Frontend
+
+| Component | Version | Why |
+|---|---|---|
+| React / react-dom | 19.3.1 | Current stable |
+| Vite | 7.3.8 | Current stable; `--mode desktop` selects the Tauri API client at build time |
+| TypeScript | 5.9.3 | `strict` + solution-style tsconfig project references |
+| vitest | 3.2.7 | Unit tests (jsdom + Testing Library) |
+| @testing-library/react / jest-dom / user-event | 16.x / 6.x / 14.x | Component tests incl. UI error-state coverage |
+| eslint + typescript-eslint + react-hooks | 9.x / 8.x / 7.x | Lint gate (`npm run lint`) |
+
+## Database
+
+| Component | Version | Why |
+|---|---|---|
+| MySQL (docker image) | `mysql:8.4` (LTS) | Required LTS line; utf8mb4 + InnoDB schema |
+| SQLite | via sqlx `libsqlite3-sys` 0.30.1 | Bundled; file created in OS app-data dir on first run |
+
+## Explicit non-choices (Phase 1)
+
+- No ORM — sqlx query API only.
+- No UI component library — hand-rolled CSS with light/dark custom properties
+  (keeps the offline bundle small and dependency-free).
+- No auth, projects, calculations, or sync — later phases.
+- No CDN/remote assets anywhere; CSP is set in `tauri.conf.json`.

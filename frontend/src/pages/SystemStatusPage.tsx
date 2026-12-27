@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 
+
 import { apiClient } from '../api';
 import type { ApiClient } from '../api/client';
 import { ApiError } from '../api/client';
@@ -18,23 +19,30 @@ export function SystemStatusPage({ client = apiClient }: SystemStatusPageProps) 
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const [reloadKey, setReloadKey] = useState(0);
 
-  const load = useCallback(async () => {
-    setState({ kind: 'loading' });
-    try {
-      const status = await client.getSystemStatus();
-      setState({ kind: 'success', status });
-    } catch (cause) {
-      const message =
-        cause instanceof ApiError ? cause.message : cause instanceof Error ? cause.message : String(cause);
-      setState({ kind: 'error', message });
-    }
-  }, [client]);
-
   useEffect(() => {
-    void load();
-  }, [load, reloadKey]);
+    let cancelled = false;
+    client
+      .getSystemStatus()
+      .then((status) => {
+        if (!cancelled) setState({ kind: 'success', status });
+      })
+      .catch((cause: unknown) => {
+        if (cancelled) return;
+        const message =
+          cause instanceof ApiError || cause instanceof Error
+            ? cause.message
+            : String(cause);
+        setState({ kind: 'error', message });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, reloadKey]);
 
-  const retry = useCallback(() => setReloadKey((k) => k + 1), []);
+  const retry = useCallback(() => {
+    setState({ kind: 'loading' });
+    setReloadKey((k) => k + 1);
+  }, []);
 
   return (
     <section className="page" aria-labelledby="system-status-heading">

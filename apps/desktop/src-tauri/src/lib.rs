@@ -82,13 +82,7 @@ pub async fn load_status(state: &AppState) -> Result<SystemStatus, String> {
     })
 }
 
-/// Tauri command equivalent of the web `/api/health` endpoint.
-#[tauri::command]
-pub async fn system_status(
-    state: tauri::State<'_, AppState>,
-) -> Result<SystemStatus, String> {
-    load_status(&state).await
-}
+pub mod commands;
 
 /// Build the Tauri application.
 pub fn run() {
@@ -109,7 +103,7 @@ pub fn run() {
             tracing::info!(path = %db_path.display(), "database ready");
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![system_status])
+        .invoke_handler(tauri::generate_handler![commands::system_status])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {
             eprintln!("error while running tauri application: {e}");

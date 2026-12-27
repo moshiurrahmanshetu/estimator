@@ -39,6 +39,7 @@ async fn main() -> AppResult<()> {
 
     let pool = MySqlPoolOptions::new()
         .max_connections(5)
+        .acquire_timeout(std::time::Duration::from_secs(5))
         .connect(&database_url)
         .await
         .map_err(|e| error::AppError::Database(e.to_string()))?;
@@ -57,9 +58,11 @@ async fn main() -> AppResult<()> {
         .route("/api/health", get(health))
         .with_state(state);
 
-    let addr = SocketAddr::new(host.parse().map_err(|_| {
-        error::AppError::Config("HOST is not a valid IP address".to_owned())
-    })?, port);
+    let addr = SocketAddr::new(
+        host.parse()
+            .map_err(|_| error::AppError::Config("HOST is not a valid IP address".to_owned()))?,
+        port,
+    );
     tracing::info!(%addr, "estimator server listening");
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
@@ -70,7 +73,13 @@ async fn main() -> AppResult<()> {
 /// unreachable or the schema cannot be read.
 async fn health(
     axum::extract::State(state): axum::extract::State<AppState>,
-) -> Result<axum::Json<SystemStatus>, (axum::http::StatusCode, axum::Json<estimator_core::HealthError>)> {
+) -> Result<
+    axum::Json<SystemStatus>,
+    (
+        axum::http::StatusCode,
+        axum::Json<estimator_core::HealthError>,
+    ),
+> {
     match load_status(&state).await {
         Ok(status) => Ok(axum::Json(status)),
         Err(message) => Err((
@@ -116,14 +125,14 @@ mod tests {
     use tower::ServiceExt;
 
     fn test_database_url() -> String {
-        std::env::var("DATABASE_URL").unwrap_or_else(|_| {
-            "mysql://estimator:estimator@127.0.0.1:3307/estimator".to_owned()
-        })
+        std::env::var("DATABASE_URL")
+            .unwrap_or_else(|_| "mysql://estimator:estimator@127.0.0.1:3307/estimator".to_owned())
     }
 
     async fn test_pool(url: &str) -> sqlx::mysql::MySqlPool {
         let pool = MySqlPoolOptions::new()
             .max_connections(2)
+            .acquire_timeout(std::time::Duration::from_secs(5))
             .connect(url)
             .await
             .expect("test database must be reachable");
@@ -174,6 +183,7 @@ mod tests {
         // Port 1 is never a MySQL listener, so the pool fails on first use.
         let pool = MySqlPoolOptions::new()
             .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_secs(5))
             .connect_lazy("mysql://estimator:estimator@127.0.0.1:1/estimator")
             .unwrap();
         let (status, body) = call_health(state(pool)).await;

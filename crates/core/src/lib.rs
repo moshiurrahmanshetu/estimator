@@ -94,10 +94,7 @@ mod tests {
 
     #[test]
     fn platform_serializes_lowercase() {
-        assert_eq!(
-            serde_json::to_string(&Platform::Web).unwrap(),
-            "\"web\""
-        );
+        assert_eq!(serde_json::to_string(&Platform::Web).unwrap(), "\"web\"");
         assert_eq!(
             serde_json::to_string(&DatabaseEngine::Sqlite).unwrap(),
             "\"sqlite\""

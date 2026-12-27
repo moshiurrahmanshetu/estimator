@@ -2,7 +2,6 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use estimator_core::HealthError;
-use sqlx::mysql::MySqlPool;
 use thiserror::Error;
 
 /// Errors that prevent the server from starting.

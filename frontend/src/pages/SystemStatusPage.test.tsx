@@ -27,7 +27,7 @@ describe('SystemStatusPage', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Loading');
     expect(await screen.findByText('mysql')).toBeInTheDocument();
     expect(screen.getByText('web')).toBeInTheDocument();
-    expect(screen.getByText('0.1.0')).toBeInTheDocument();
+    expect(screen.getAllByText('0.1.0')).toHaveLength(2);
   });
 
   it('shows an error state with a Retry button when the client fails', async () => {
