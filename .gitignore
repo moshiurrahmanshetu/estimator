@@ -1,0 +1,7 @@
+target/
+node_modules/
+frontend/dist/
+.env
+*.local
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/target/
