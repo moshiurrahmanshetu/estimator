@@ -1,12 +1,14 @@
 //! Tauri desktop backend for the estimator product.
 //!
-//! Phase 1 exposes a single command, `system_status`, equivalent to the web
-//! server's `GET /api/health`. The SQLite database lives in the OS app-data
-//! directory and is created/migrated on first run. Everything works offline.
+//! Phase 2 adds authentication: first-run organization setup, in-memory
+//! sessions (closing the app logs out), role/permission enforcement and a
+//! one-time recovery key for offline password reset. Everything works
+//! offline against a local SQLite database in the OS app-data directory.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 
-use estimator_core::{ConnectionState, DatabaseEngine, Platform, SystemStatus};
+use estimator_core::{ConnectionState, DatabaseEngine, Platform, SessionInfo, SystemStatus};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use tauri::Manager;
 
@@ -17,6 +19,9 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations/s
 pub struct AppState {
     pub pool: SqlitePool,
     pub app_version: String,
+    /// The logged-in session. Lives only in process memory — closing the app
+    /// logs the user out, as required for the offline desktop deployment.
+    pub session: Mutex<Option<SessionInfo>>,
 }
 
 /// Errors surfaced to the frontend as command failures.
@@ -47,7 +52,8 @@ pub fn database_path(app_data_dir: &std::path::Path) -> PathBuf {
 pub async fn open_database(path: &std::path::Path) -> Result<SqlitePool, DesktopError> {
     let options = SqliteConnectOptions::new()
         .filename(path)
-        .create_if_missing(true);
+        .create_if_missing(true)
+        .foreign_keys(true);
     let pool = SqlitePoolOptions::new()
         .max_connections(4)
         .connect_with(options)
@@ -83,6 +89,7 @@ pub async fn load_status(state: &AppState) -> Result<SystemStatus, String> {
 }
 
 pub mod commands;
+pub mod db;
 
 /// Build the Tauri application.
 pub fn run() {
@@ -99,11 +106,25 @@ pub fn run() {
             app.manage(AppState {
                 pool,
                 app_version: env!("CARGO_PKG_VERSION").to_owned(),
+                session: Mutex::new(None),
             });
             tracing::info!(path = %db_path.display(), "database ready");
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![commands::system_status])
+        .invoke_handler(tauri::generate_handler![
+            commands::system_status,
+            commands::auth_state,
+            commands::setup_organization,
+            commands::login,
+            commands::logout,
+            commands::change_own_password,
+            commands::reset_password_with_recovery_key,
+            commands::list_users,
+            commands::create_user,
+            commands::update_user,
+            commands::get_organization,
+            commands::update_organization,
+        ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {
             eprintln!("error while running tauri application: {e}");
@@ -114,6 +135,14 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_state(pool: SqlitePool) -> AppState {
+        AppState {
+            pool,
+            app_version: "test".to_owned(),
+            session: Mutex::new(None),
+        }
+    }
 
     #[tokio::test]
     async fn sqlite_first_run_creates_database_and_migrates() {
@@ -141,12 +170,9 @@ mod tests {
                 rows.iter().map(|(k, v)| (k.as_str(), v.as_str())),
             ),
         };
-        assert_eq!(status.schema_version.as_deref(), Some("1"));
+        assert_eq!(status.schema_version.as_deref(), Some("2"));
 
-        let state = AppState {
-            pool: pool.clone(),
-            app_version: "test".to_owned(),
-        };
+        let state = test_state(pool.clone());
         let loaded = load_status(&state).await.unwrap();
         assert_eq!(loaded.platform, Platform::Desktop);
         assert_eq!(loaded.database_engine, DatabaseEngine::Sqlite);
@@ -162,5 +188,141 @@ mod tests {
             .unwrap();
         assert_eq!(count, 1);
         pool2.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_auth_tables_exist_after_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = open_database(&database_path(dir.path())).await.unwrap();
+        for table in ["organizations", "users", "sessions", "audit_log"] {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+            )
+            .bind(table)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(count, 1, "missing table {table}");
+        }
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn organization_scoping_isolates_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = open_database(&database_path(dir.path())).await.unwrap();
+        let now = estimator_core::now_unix();
+        for org in ["org-a", "org-b"] {
+            sqlx::query(
+                "INSERT INTO organizations (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            )
+            .bind(org)
+            .bind(org)
+            .bind(now)
+            .bind(now)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO users (id, organization_id, email, display_name, password_hash, role, is_active, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, 'x', 'viewer', 1, ?, ?)",
+            )
+            .bind(format!("user-{org}"))
+            .bind(org)
+            .bind(format!("{org}@example.com"))
+            .bind("User")
+            .bind(now)
+            .bind(now)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // A query scoped to org A must not see org B's user even by id guess.
+        let found = db::find_user_in_org(&pool, "org-a", "user-org-b")
+            .await
+            .unwrap();
+        assert!(found.is_none());
+        let users = db::list_users(&pool, "org-a").await.unwrap();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].organization_id, "org-a");
+        let org_b = db::get_organization(&pool, "org-b").await.unwrap().unwrap();
+        assert_eq!(org_b.id, "org-b");
+        pool.close().await;
+    }
+    /// Phase 1 -> Phase 2 upgrade on SQLite: a database at schema version 1
+    /// must migrate to 2 and keep its data.
+    #[tokio::test]
+    async fn sqlite_0001_to_0002_upgrade_preserves_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = database_path(dir.path());
+
+        // Build a Phase-1-shaped database manually (v1 migration + bookkeeping).
+        {
+            let options = SqliteConnectOptions::new()
+                .filename(&db_path)
+                .create_if_missing(true);
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(options)
+                .await
+                .unwrap();
+            let mig1 = MIGRATOR.iter().find(|m| m.version == 1).unwrap().clone();
+            for stmt in mig1.sql.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                sqlx::query(stmt).execute(&pool).await.unwrap();
+            }
+            sqlx::query("INSERT INTO app_meta (meta_key, meta_value) VALUES ('marker', 'keep-me')")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+                    version BIGINT PRIMARY KEY,
+                    description TEXT NOT NULL,
+                    installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    success BOOLEAN NOT NULL,
+                    checksum BLOB NOT NULL,
+                    execution_time BIGINT NOT NULL
+                )",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+                 VALUES (1, ?, TRUE, ?, 0)",
+            )
+            .bind(mig1.description.as_ref())
+            .bind(mig1.checksum.as_ref())
+            .execute(&pool)
+            .await
+            .unwrap();
+            pool.close().await;
+        }
+
+        // Normal startup path applies only 0002.
+        let pool = open_database(&db_path).await.unwrap();
+        let v: String =
+            sqlx::query_scalar("SELECT meta_value FROM app_meta WHERE meta_key = 'schema_version'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(v, "2");
+        let marker: String =
+            sqlx::query_scalar("SELECT meta_value FROM app_meta WHERE meta_key = 'marker'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(marker, "keep-me");
+        for table in ["organizations", "users", "sessions", "audit_log"] {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+            )
+            .bind(table)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(n, 1, "missing table {table}");
+        }
+        pool.close().await;
     }
 }

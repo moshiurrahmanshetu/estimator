@@ -5,7 +5,8 @@ Civil engineering estimation and construction management product.
 - **Web**: React + TypeScript → Axum (Rust) → MySQL 8.4
 - **Windows desktop**: React + TypeScript → Tauri 2 → local SQLite (fully offline)
 
-Phase 1 delivers the app shell and a single end-to-end "System Status" slice.
+Phase 1 delivered the app shell and a "System Status" slice. Phase 2 adds
+authentication, organizations, users and roles (see "Authentication" below).
 See `AGENTS.md` for architecture rules and `docs/DECISIONS.md` for versions.
 
 ## Prerequisites (Windows)
@@ -76,6 +77,48 @@ Migrations in `migrations/mysql/` are applied automatically at server startup.
 The desktop app needs no database setup: it creates `estimator.db` inside the
 OS app-data directory (`%APPDATA%\com.estimator.desktop\`) on first run and
 applies `migrations/sqlite/` automatically.
+
+## Authentication (Phase 2)
+
+There is no public signup on either deployment.
+
+### Web — create an organization (server CLI)
+
+```powershell
+cargo run -p estimator-server -- create-org
+```
+
+The command prompts for organization name, admin name/email and the admin
+password **interactively** (hidden input — the password is never an argument
+or logged). It then prints a summary; sign in at the web UI.
+
+Sessions are server-side rows in MySQL storing only a SHA-256 token hash.
+The browser gets an `HttpOnly; SameSite=Lax` cookie (`Secure` by default —
+set `SESSION_SECURE=false` in `.env` for local http development). Mutating
+requests must echo the per-session CSRF token in `X-CSRF-Token` (the UI does
+this automatically). Sessions expire after `SESSION_IDLE_MINUTES` of
+inactivity and `SESSION_ABSOLUTE_HOURS` total. Login attempts are rate
+limited per email (`LOGIN_MAX_ATTEMPTS` / `LOGIN_WINDOW_MINUTES` /
+`LOGIN_LOCKOUT_MINUTES`).
+
+### Desktop — first-run setup + recovery key
+
+On first launch the app shows a setup screen that creates the single
+organization and its first Company Admin. It then shows a **one-time
+recovery key** — only its hash is stored. If the admin password is forgotten,
+use "Forgot password? Use recovery key" on the sign-in screen; a successful
+reset issues a **new** recovery key and invalidates the old one. The desktop
+session lives in process memory only — closing the app logs out.
+
+### Roles
+
+`company_admin` manages users and organization details; every role can use
+the app and change its own password. Rules live in
+`crates/core/src/permissions.rs` and are enforced by the server and the
+Tauri commands — the UI only hides what the backend would reject anyway.
+The last active Company Admin cannot be demoted or disabled; disabling a
+user or resetting their password revokes their sessions. Auth events are
+written to `audit_log`.
 
 ## Run
 

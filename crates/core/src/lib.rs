@@ -5,6 +5,23 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod permissions;
+pub mod security;
+pub mod types;
+
+pub use permissions::{Permission, Role};
+pub use security::{
+    generate_csrf_token, generate_recovery_key, generate_session_token, hash_password,
+    hash_recovery_key, hash_session_token, new_id, normalize_recovery_key, now_unix,
+    verify_password,
+};
+pub use types::validation::{clean_optional, is_valid_email, normalize_email, validate_password};
+pub use types::{
+    validation, ApiError, AuthStateResponse, ChangePasswordRequest, CreateUserRequest,
+    LoginRequest, Organization, RecoveryResetRequest, RecoveryResetResult, SessionInfo,
+    SetupOrganizationRequest, SetupResult, UpdateOrganizationRequest, UpdateUserRequest, User,
+};
+
 /// Semver version of this core crate, exposed to clients via status responses.
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 

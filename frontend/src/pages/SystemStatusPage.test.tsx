@@ -15,8 +15,10 @@ const OK_STATUS: SystemStatus = {
   schema_version: '1',
 };
 
+import { mockClient } from '../test/mockClient';
+
 function clientReturning(result: Promise<SystemStatus>): ApiClient {
-  return { getSystemStatus: vi.fn(() => result) };
+  return mockClient({ getSystemStatus: vi.fn(() => result) });
 }
 
 describe('SystemStatusPage', () => {
@@ -47,7 +49,13 @@ describe('SystemStatusPage', () => {
       .fn<() => Promise<SystemStatus>>()
       .mockRejectedValueOnce(new ApiError('boom', 503))
       .mockResolvedValueOnce(OK_STATUS);
-    render(<SystemStatusPage client={{ getSystemStatus }} />);
+    render(
+      <SystemStatusPage
+        client={mockClient({
+          getSystemStatus: getSystemStatus,
+        })}
+      />,
+    );
 
     await screen.findByRole('alert');
     await user.click(screen.getByRole('button', { name: 'Retry' }));

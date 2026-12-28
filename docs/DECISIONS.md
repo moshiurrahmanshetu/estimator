@@ -1,7 +1,33 @@
-# Technology decisions — Phase 1
+# Technology decisions
 
 All versions are current stable releases, resolved from the committed lockfiles
 (`Cargo.lock`, `frontend/package-lock.json`).
+
+## Phase 2 additions (authentication, organizations, users, roles)
+
+| Component | Version | Why |
+|---|---|---|
+| argon2 | 0.5.3 | Argon2id password hashing (PHC strings), shared by server + desktop via `crates/core` |
+| sha2 | 0.10.9 | SHA-256 for session-token and recovery-key hashing (tokens/keys have high entropy; fast hash is appropriate) |
+| base64 | 0.22.1 | URL-safe base64 for session/CSRF tokens |
+| uuid | 1.30.0 (`v7` feature) | UUIDv7 primary keys, UTC-ordered |
+| rand_core / getrandom | 0.6.x / 0.3-0.4 | CSPRNG (`OsRng`) for tokens, salts, recovery keys |
+| rpassword | 7.5.5 | Hidden interactive password prompt for `estimator-server create-org` (dev-dependency of the server binary) |
+
+Phase 2 design notes:
+
+- Sessions are server-side rows (`sessions` table) storing only the SHA-256
+  hash of a 256-bit token; the raw token lives only in an HttpOnly cookie.
+- CSRF uses the synchronizer pattern: a per-session token returned in
+  `SessionInfo.csrf_token` and required as `X-CSRF-Token` on mutations.
+- Roles/permissions are defined once in `crates/core::permissions` and
+  enforced in Axum extractors/handlers and Tauri commands — never only in UI.
+- Desktop holds its session in process memory (`Mutex<Option<SessionInfo>>`);
+  closing the app logs out. SQLite stores a recovery-key hash on the
+  organization row; password reset rotates the key.
+- Timestamps are unix-epoch INTEGERs (UTC) in both dialects.
+
+### Phase 1 components
 
 ## Backend / workspace
 
@@ -45,10 +71,10 @@ All versions are current stable releases, resolved from the committed lockfiles
 | MySQL (docker image) | `mysql:8.4` (LTS) | Required LTS line; utf8mb4 + InnoDB schema |
 | SQLite | via sqlx `libsqlite3-sys` 0.30.1 | Bundled; file created in OS app-data dir on first run |
 
-## Explicit non-choices (Phase 1)
+## Explicit non-choices
 
 - No ORM — sqlx query API only.
 - No UI component library — hand-rolled CSS with light/dark custom properties
   (keeps the offline bundle small and dependency-free).
-- No auth, projects, calculations, or sync — later phases.
+- No projects, calculations, email, subscriptions, licensing or sync — later phases.
 - No CDN/remote assets anywhere; CSP is set in `tauri.conf.json`.

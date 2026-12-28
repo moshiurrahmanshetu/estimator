@@ -71,7 +71,11 @@ Never weaken or delete a test to make it pass.
 ## Process
 
 - One thin vertical slice per phase. Do not build later-phase features
-  (projects, measurements, calculations, auth, sync) ahead of schedule.
+  (projects, measurements, calculations, sync) ahead of schedule.
+- Phase 2 (done): auth/orgs/users/roles — Argon2id passwords, hashed
+  server-side sessions + CSRF on web; in-memory session + recovery key on
+  desktop; permission rules in `crates/core` enforced server- and
+  command-side; `organization_id` always comes from the session.
 - Commit lockfiles (`Cargo.lock`, `package-lock.json`).
 - Use current stable releases only — no alpha/beta/RC. Record versions in
   `docs/DECISIONS.md`.
