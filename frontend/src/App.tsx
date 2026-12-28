@@ -6,15 +6,23 @@ import { AuthProvider, useAuth } from './auth';
 import { Sidebar, type PageId } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { ChangePasswordPage } from './pages/ChangePasswordPage';
+import { ClientsPage } from './pages/ClientsPage';
+import { DashboardPage } from './pages/DashboardPage';
 import { LoginPage } from './pages/LoginPage';
 import { OrganizationPage } from './pages/OrganizationPage';
+import { ProjectDetailPage } from './pages/ProjectDetailPage';
+import { ProjectsPage } from './pages/ProjectsPage';
 import { SetupPage } from './pages/SetupPage';
 import { SystemStatusPage } from './pages/SystemStatusPage';
 import { UsersPage } from './pages/UsersPage';
 import { useTheme } from './theme';
-import { canManageUsers } from './permissions';
+import { canEditProjects, canManageUsers } from './permissions';
 
 const PAGE_TITLES: Record<PageId, string> = {
+  dashboard: 'Dashboard',
+  clients: 'Clients',
+  projects: 'Projects',
+  'project-detail': 'Project',
   status: 'System Status',
   users: 'Users',
   organization: 'Organization',
@@ -24,11 +32,23 @@ const PAGE_TITLES: Record<PageId, string> = {
 function Shell({ client }: { client: ApiClient }) {
   const { session, logout, isDesktop } = useAuth();
   const { theme, toggleTheme } = useTheme();
-  const [page, setPage] = useState<PageId>('status');
+  const [page, setPage] = useState<PageId>('dashboard');
+  // `null` projectId inside the detail view means "create new".
+  const [projectView, setProjectView] = useState<{ id: string | null } | null>(null);
 
   const onSessionEnded = useCallback(() => {
     void logout();
   }, [logout]);
+
+  const openProject = useCallback((id: string | null) => {
+    setProjectView({ id });
+    setPage('project-detail');
+  }, []);
+
+  const closeProject = useCallback(() => {
+    setProjectView(null);
+    setPage('projects');
+  }, []);
 
   if (session === null) {
     return <p className="status-message">Loading…</p>;
@@ -36,12 +56,16 @@ function Shell({ client }: { client: ApiClient }) {
 
   const role = session.user.role;
   const showUsers = canManageUsers(role);
+  const canEdit = canEditProjects(role);
 
   return (
     <div className="app-shell">
       <Sidebar
         page={page}
-        onNavigate={setPage}
+        onNavigate={(p) => {
+          setPage(p);
+          if (p !== 'project-detail') setProjectView(null);
+        }}
         showUsers={showUsers}
         isDesktop={isDesktop}
       />
@@ -56,6 +80,35 @@ function Shell({ client }: { client: ApiClient }) {
           onLogout={() => void logout()}
         />
         <main className="app-content">
+          {page === 'dashboard' && (
+            <DashboardPage
+              client={client}
+              onSessionEnded={onSessionEnded}
+              onOpenProject={openProject}
+            />
+          )}
+          {page === 'clients' && (
+            <ClientsPage client={client} onSessionEnded={onSessionEnded} />
+          )}
+          {page === 'projects' && (
+            <ProjectsPage
+              client={client}
+              onSessionEnded={onSessionEnded}
+              onOpenProject={openProject}
+              onNewProject={canEdit ? () => openProject(null) : undefined}
+            />
+          )}
+          {page === 'project-detail' && projectView !== null && (
+            <ProjectDetailPage
+              client={client}
+              projectId={projectView.id}
+              onBack={closeProject}
+              onSaved={(p) => {
+                if (projectView.id === null) openProject(p.id);
+              }}
+              onSessionEnded={onSessionEnded}
+            />
+          )}
           {page === 'status' && <SystemStatusPage client={client} />}
           {page === 'users' && showUsers && (
             <UsersPage client={client} onSessionEnded={onSessionEnded} />

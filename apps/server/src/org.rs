@@ -41,12 +41,33 @@ pub async fn update_organization(
         return Err(ApiError::bad_request("address or phone too long"));
     }
 
+    // Currency: ISO 4217, three letters, stored uppercase. `None` keeps the
+    // organization's current value.
+    let currency_code = match req.currency_code {
+        Some(code) => {
+            let code = code.trim().to_uppercase();
+            if !validation::is_valid_currency_code(&code) {
+                return Err(ApiError::bad_request(
+                    "currency must be a 3-letter ISO 4217 code (e.g. BDT)",
+                ));
+            }
+            code
+        }
+        None => {
+            db::get_organization(&state.pool, auth.organization_id())
+                .await?
+                .map(|o| o.currency_code)
+                .unwrap_or_else(|| "BDT".to_owned())
+        }
+    };
+
     db::update_organization(
         &state.pool,
         auth.organization_id(),
         name,
         address.as_deref(),
         phone.as_deref(),
+        &currency_code,
     )
     .await?;
 

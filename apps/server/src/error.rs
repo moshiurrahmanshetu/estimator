@@ -30,6 +30,7 @@ impl IntoResponse for AppError {
             Json(ApiErrorBody {
                 error: "server_error".to_owned(),
                 message: self.to_string(),
+                fields: None,
             }),
         )
             .into_response()
@@ -52,6 +53,7 @@ impl ApiError {
             body: ApiErrorBody {
                 error: error.to_owned(),
                 message: message.into(),
+                fields: None,
             },
         }
     }
@@ -82,6 +84,22 @@ impl ApiError {
 
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
+    }
+
+    /// 422 with per-field problems so the UI can show them next to inputs.
+    pub fn validation(fields: Vec<estimator_core::FieldError>) -> Self {
+        let message = fields
+            .first()
+            .map(|f| format!("{}: {}", f.field, f.message))
+            .unwrap_or_else(|| "validation failed".to_owned());
+        ApiError {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            body: ApiErrorBody {
+                error: "validation_error".to_owned(),
+                message,
+                fields: Some(fields),
+            },
+        }
     }
 }
 

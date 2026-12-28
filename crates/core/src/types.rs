@@ -12,6 +12,8 @@ pub struct Organization {
     pub name: String,
     pub address: Option<String>,
     pub phone: Option<String>,
+    /// ISO 4217 currency code used for budgets (e.g. "BDT").
+    pub currency_code: String,
 }
 
 /// User record as exposed to clients — never includes the password hash.
@@ -83,6 +85,8 @@ pub struct UpdateOrganizationRequest {
     pub name: String,
     pub address: Option<String>,
     pub phone: Option<String>,
+    /// ISO 4217 code; `None` keeps the current value.
+    pub currency_code: Option<String>,
 }
 
 /// Desktop first-run setup: organization + first Company Admin in one call.
@@ -123,6 +127,9 @@ pub struct RecoveryResetResult {
 pub struct ApiError {
     pub error: String,
     pub message: String,
+    /// Per-field validation problems (only for `validation_error` responses).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<crate::domain::FieldError>>,
 }
 
 /// Validation helpers shared by both deployments.
@@ -163,6 +170,11 @@ pub mod validation {
     /// Trim-to-none helper for optional profile fields.
     pub fn clean_optional(value: Option<String>) -> Option<String> {
         value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+    }
+
+    /// ISO 4217 currency code check: exactly three ASCII letters.
+    pub fn is_valid_currency_code(code: &str) -> bool {
+        code.len() == 3 && code.bytes().all(|b| b.is_ascii_alphabetic())
     }
 }
 

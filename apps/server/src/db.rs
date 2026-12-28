@@ -187,15 +187,18 @@ pub async fn get_organization(
     pool: &MySqlPool,
     organization_id: &str,
 ) -> Result<Option<Organization>, sqlx::Error> {
-    let row = sqlx::query("SELECT id, name, address, phone FROM organizations WHERE id = ?")
-        .bind(organization_id)
-        .fetch_optional(pool)
-        .await?;
+    let row = sqlx::query(
+        "SELECT id, name, address, phone, currency_code FROM organizations WHERE id = ?",
+    )
+    .bind(organization_id)
+    .fetch_optional(pool)
+    .await?;
     Ok(row.map(|r| Organization {
         id: r.get::<String, _>("id"),
         name: r.get::<String, _>("name"),
         address: r.get::<Option<String>, _>("address"),
         phone: r.get::<Option<String>, _>("phone"),
+        currency_code: r.get::<String, _>("currency_code"),
     }))
 }
 
@@ -205,13 +208,15 @@ pub async fn update_organization(
     name: &str,
     address: Option<&str>,
     phone: Option<&str>,
+    currency_code: &str,
 ) -> Result<bool, sqlx::Error> {
     let res = sqlx::query(
-        "UPDATE organizations SET name = ?, address = ?, phone = ?, updated_at = ? WHERE id = ?",
+        "UPDATE organizations SET name = ?, address = ?, phone = ?, currency_code = ?, updated_at = ? WHERE id = ?",
     )
     .bind(name)
     .bind(address)
     .bind(phone)
+    .bind(currency_code)
     .bind(now_unix())
     .bind(organization_id)
     .execute(pool)
@@ -262,6 +267,7 @@ pub async fn create_organization_with_admin(
             name: org_name.to_owned(),
             address: address.map(str::to_owned),
             phone: phone.map(str::to_owned),
+            currency_code: "BDT".to_owned(),
         },
         user,
     ))
@@ -360,7 +366,7 @@ pub async fn find_session_by_token_hash(
                 s.expires_at, s.revoked_at,
                 u.id AS uid, u.organization_id AS uorg, u.email, u.display_name,
                 u.password_hash, u.role, u.is_active, u.created_at AS u_created,
-                o.id AS oid, o.name AS oname, o.address, o.phone
+                o.id AS oid, o.name AS oname, o.address, o.phone, o.currency_code
          FROM sessions s
          JOIN users u ON u.id = s.user_id
          JOIN organizations o ON o.id = s.organization_id
@@ -393,6 +399,7 @@ pub async fn find_session_by_token_hash(
             name: r.get::<String, _>("oname"),
             address: r.get::<Option<String>, _>("address"),
             phone: r.get::<Option<String>, _>("phone"),
+            currency_code: r.get::<String, _>("currency_code"),
         },
     }))
 }
@@ -502,4 +509,518 @@ fn user_from_row(r: &sqlx::mysql::MySqlRow) -> User {
         is_active: r.get::<i64, _>("is_active") == 1,
         created_at: r.get::<i64, _>("created_at"),
     }
+}
+
+// ---------- clients (Phase 3) ----------
+
+use estimator_core::{
+    format_scaled_decimal, parse_scaled_decimal, AreaUnit, Client, ClientValues,
+    DashboardSummary, Project, ProjectStatus, ProjectType, ProjectValues,
+};
+
+const CLIENT_COLUMNS: &str =
+    "id, organization_id, name, company, phone, email, address, notes, is_archived, version, created_at, updated_at";
+
+fn client_from_row(r: &sqlx::mysql::MySqlRow) -> Client {
+    Client {
+        id: r.get::<String, _>("id"),
+        organization_id: r.get::<String, _>("organization_id"),
+        name: r.get::<String, _>("name"),
+        company: r.get::<Option<String>, _>("company"),
+        phone: r.get::<Option<String>, _>("phone"),
+        email: r.get::<Option<String>, _>("email"),
+        address: r.get::<Option<String>, _>("address"),
+        notes: r.get::<Option<String>, _>("notes"),
+        is_archived: r.get::<i64, _>("is_archived") == 1,
+        version: r.get::<i64, _>("version"),
+        created_at: r.get::<i64, _>("created_at"),
+        updated_at: r.get::<i64, _>("updated_at"),
+    }
+}
+
+/// List clients in an organization. `search` matches name/company/phone/email.
+pub async fn list_clients(
+    pool: &MySqlPool,
+    organization_id: &str,
+    search: Option<&str>,
+    include_archived: bool,
+) -> Result<Vec<Client>, sqlx::Error> {
+    let like = search.map(|s| format!("%{}%", escape_like(s)));
+    let rows = sqlx::query(&format!(
+        "SELECT {CLIENT_COLUMNS} FROM clients
+         WHERE organization_id = ?
+           AND (? = 1 OR is_archived = 0)
+           AND (? IS NULL OR name LIKE ? OR company LIKE ? OR phone LIKE ? OR email LIKE ?)
+         ORDER BY name, id"
+    ))
+    .bind(organization_id)
+    .bind(include_archived as i64)
+    .bind(search)
+    .bind(&like)
+    .bind(&like)
+    .bind(&like)
+    .bind(&like)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(client_from_row).collect())
+}
+
+pub async fn get_client(
+    pool: &MySqlPool,
+    organization_id: &str,
+    client_id: &str,
+) -> Result<Option<Client>, sqlx::Error> {
+    let row = sqlx::query(&format!(
+        "SELECT {CLIENT_COLUMNS} FROM clients WHERE id = ? AND organization_id = ?"
+    ))
+    .bind(client_id)
+    .bind(organization_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(client_from_row))
+}
+
+/// Whether a client exists in the organization (archived or not).
+pub async fn client_in_org(
+    pool: &MySqlPool,
+    organization_id: &str,
+    client_id: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM clients WHERE id = ? AND organization_id = ?",
+    )
+    .bind(client_id)
+    .bind(organization_id)
+    .fetch_one(pool)
+    .await
+    .map(|c| c > 0)
+}
+
+pub async fn insert_client(
+    pool: &MySqlPool,
+    organization_id: &str,
+    v: &ClientValues,
+) -> Result<Client, sqlx::Error> {
+    let id = new_id();
+    let now = now_unix();
+    sqlx::query(
+        "INSERT INTO clients (id, organization_id, name, company, phone, email, address, notes, is_archived, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)",
+    )
+    .bind(&id)
+    .bind(organization_id)
+    .bind(&v.name)
+    .bind(&v.company)
+    .bind(&v.phone)
+    .bind(&v.email)
+    .bind(&v.address)
+    .bind(&v.notes)
+    .bind(now)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    get_client(pool, organization_id, &id)
+        .await?
+        .ok_or_else(|| sqlx::Error::RowNotFound)
+}
+
+/// Update a client guarded by optimistic-lock `version`.
+/// Returns Ok(None) when the version is stale or the row is missing.
+pub async fn update_client(
+    pool: &MySqlPool,
+    organization_id: &str,
+    client_id: &str,
+    version: i64,
+    v: &ClientValues,
+) -> Result<Option<Client>, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE clients SET name = ?, company = ?, phone = ?, email = ?, address = ?, notes = ?,
+            version = version + 1, updated_at = ?
+         WHERE id = ? AND organization_id = ? AND version = ?",
+    )
+    .bind(&v.name)
+    .bind(&v.company)
+    .bind(&v.phone)
+    .bind(&v.email)
+    .bind(&v.address)
+    .bind(&v.notes)
+    .bind(now_unix())
+    .bind(client_id)
+    .bind(organization_id)
+    .bind(version)
+    .execute(pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Ok(None);
+    }
+    get_client(pool, organization_id, client_id).await
+}
+
+pub async fn set_client_archived(
+    pool: &MySqlPool,
+    organization_id: &str,
+    client_id: &str,
+    archived: bool,
+) -> Result<Option<Client>, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE clients SET is_archived = ?, version = version + 1, updated_at = ?
+         WHERE id = ? AND organization_id = ?",
+    )
+    .bind(archived as i64)
+    .bind(now_unix())
+    .bind(client_id)
+    .bind(organization_id)
+    .execute(pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Ok(None);
+    }
+    get_client(pool, organization_id, client_id).await
+}
+
+// ---------- projects (Phase 3) ----------
+
+/// DECIMAL columns are read via CAST(... AS CHAR) and parsed back into
+/// scaled minor units — no floating point anywhere in the pipeline.
+const PROJECT_COLUMNS: &str = "p.id, p.organization_id, p.code, p.name, p.client_id,
+    c.name AS client_name, p.location, p.project_type, p.building_type, p.floors,
+    CAST(p.land_area AS CHAR) AS land_area, p.land_unit,
+    CAST(p.construction_area AS CHAR) AS construction_area, p.construction_unit,
+    p.start_date, p.expected_end_date, p.status,
+    CAST(p.estimated_budget AS CHAR) AS estimated_budget,
+    p.notes, p.is_archived, p.version, p.created_at, p.updated_at";
+
+const PROJECT_FROM: &str =
+    "FROM projects p LEFT JOIN clients c ON c.id = p.client_id AND c.organization_id = p.organization_id";
+
+fn dec_minor(value: Option<String>) -> Option<i64> {
+    value.and_then(|s| parse_scaled_decimal(&s).ok())
+}
+
+fn project_from_row(r: &sqlx::mysql::MySqlRow) -> Project {
+    Project {
+        id: r.get::<String, _>("id"),
+        organization_id: r.get::<String, _>("organization_id"),
+        code: r.get::<String, _>("code"),
+        name: r.get::<String, _>("name"),
+        client_id: r.get::<Option<String>, _>("client_id"),
+        client_name: r.get::<Option<String>, _>("client_name"),
+        location: r.get::<Option<String>, _>("location"),
+        project_type: ProjectType::parse(&r.get::<String, _>("project_type"))
+            .unwrap_or(ProjectType::Other),
+        building_type: r.get::<Option<String>, _>("building_type"),
+        floors: r.get::<Option<i64>, _>("floors"),
+        land_area: dec_minor(r.get::<Option<String>, _>("land_area")),
+        land_unit: r
+            .get::<Option<String>, _>("land_unit")
+            .and_then(|u| AreaUnit::parse(&u)),
+        construction_area: dec_minor(r.get::<Option<String>, _>("construction_area")),
+        construction_unit: r
+            .get::<Option<String>, _>("construction_unit")
+            .and_then(|u| AreaUnit::parse(&u)),
+        start_date: r.get::<Option<String>, _>("start_date"),
+        expected_end_date: r.get::<Option<String>, _>("expected_end_date"),
+        status: ProjectStatus::parse(&r.get::<String, _>("status"))
+            .unwrap_or(ProjectStatus::Planning),
+        estimated_budget: dec_minor(r.get::<Option<String>, _>("estimated_budget")),
+        notes: r.get::<Option<String>, _>("notes"),
+        is_archived: r.get::<i64, _>("is_archived") == 1,
+        version: r.get::<i64, _>("version"),
+        created_at: r.get::<i64, _>("created_at"),
+        updated_at: r.get::<i64, _>("updated_at"),
+    }
+}
+
+/// Whitelisted sort columns for the project list (never raw user input).
+pub fn project_sort_column(sort: Option<&str>) -> &'static str {
+    match sort {
+        Some("name") => "p.name",
+        Some("code") => "p.code",
+        Some("status") => "p.status",
+        Some("project_type") => "p.project_type",
+        Some("start_date") => "p.start_date",
+        Some("estimated_budget") => "p.estimated_budget",
+        Some("created_at") => "p.created_at",
+        // default: most recently updated first
+        _ => "p.updated_at",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn list_projects(
+    pool: &MySqlPool,
+    organization_id: &str,
+    search: Option<&str>,
+    status: Option<ProjectStatus>,
+    project_type: Option<ProjectType>,
+    include_archived: bool,
+    sort_column: &str,
+    descending: bool,
+    page: i64,
+    page_size: i64,
+) -> Result<(Vec<Project>, i64), sqlx::Error> {
+    let like = search.map(|s| format!("%{}%", escape_like(s)));
+    let status_str = status.map(|s| s.as_str().to_owned());
+    let type_str = project_type.map(|t| t.as_str().to_owned());
+    let offset = (page.max(1) - 1) * page_size;
+    let direction = if descending { "DESC" } else { "ASC" };
+
+    let where_clause = "WHERE p.organization_id = ?
+           AND (? = 1 OR p.is_archived = 0)
+           AND (? IS NULL OR p.status = ?)
+           AND (? IS NULL OR p.project_type = ?)
+           AND (? IS NULL OR p.code LIKE ? OR p.name LIKE ? OR p.location LIKE ?)";
+
+    let total: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) {PROJECT_FROM} {where_clause}"
+    ))
+    .bind(organization_id)
+    .bind(include_archived as i64)
+    .bind(&status_str)
+    .bind(&status_str)
+    .bind(&type_str)
+    .bind(&type_str)
+    .bind(search)
+    .bind(&like)
+    .bind(&like)
+    .bind(&like)
+    .fetch_one(pool)
+    .await?;
+
+    let rows = sqlx::query(&format!(
+        "SELECT {PROJECT_COLUMNS} {PROJECT_FROM} {where_clause}
+         ORDER BY {sort_column} {direction}, p.id {direction}
+         LIMIT ? OFFSET ?"
+    ))
+    .bind(organization_id)
+    .bind(include_archived as i64)
+    .bind(&status_str)
+    .bind(&status_str)
+    .bind(&type_str)
+    .bind(&type_str)
+    .bind(search)
+    .bind(&like)
+    .bind(&like)
+    .bind(&like)
+    .bind(page_size)
+    .bind(offset)
+    .fetch_all(pool)
+    .await?;
+
+    Ok((rows.iter().map(project_from_row).collect(), total))
+}
+
+pub async fn get_project(
+    pool: &MySqlPool,
+    organization_id: &str,
+    project_id: &str,
+) -> Result<Option<Project>, sqlx::Error> {
+    let row = sqlx::query(&format!(
+        "SELECT {PROJECT_COLUMNS} {PROJECT_FROM} WHERE p.id = ? AND p.organization_id = ?"
+    ))
+    .bind(project_id)
+    .bind(organization_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(project_from_row))
+}
+
+/// Whether a project code is already used in the organization.
+pub async fn project_code_taken(
+    pool: &MySqlPool,
+    organization_id: &str,
+    code: &str,
+    exclude_id: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    let count: i64 = match exclude_id {
+        Some(ex) => {
+            sqlx::query_scalar(
+                "SELECT COUNT(*) FROM projects WHERE organization_id = ? AND code = ? AND id <> ?",
+            )
+            .bind(organization_id)
+            .bind(code)
+            .bind(ex)
+            .fetch_one(pool)
+            .await?
+        }
+        None => {
+            sqlx::query_scalar(
+                "SELECT COUNT(*) FROM projects WHERE organization_id = ? AND code = ?",
+            )
+            .bind(organization_id)
+            .bind(code)
+            .fetch_one(pool)
+            .await?
+        }
+    };
+    Ok(count > 0)
+}
+
+/// DECIMAL columns accept a decimal string; scaled minor units -> "1234.56".
+fn dec_str(value: Option<i64>) -> Option<String> {
+    value.map(format_scaled_decimal)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_project(
+    pool: &MySqlPool,
+    organization_id: &str,
+    v: &ProjectValues,
+) -> Result<Project, sqlx::Error> {
+    let id = new_id();
+    let now = now_unix();
+    sqlx::query(
+        "INSERT INTO projects (id, organization_id, code, name, client_id, location, project_type,
+            building_type, floors, land_area, land_unit, construction_area, construction_unit,
+            start_date, expected_end_date, status, estimated_budget, notes,
+            is_archived, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)",
+    )
+    .bind(&id)
+    .bind(organization_id)
+    .bind(&v.code)
+    .bind(&v.name)
+    .bind(&v.client_id)
+    .bind(&v.location)
+    .bind(v.project_type.as_str())
+    .bind(&v.building_type)
+    .bind(v.floors)
+    .bind(dec_str(v.land_area))
+    .bind(v.land_unit.map(|u| u.as_str()))
+    .bind(dec_str(v.construction_area))
+    .bind(v.construction_unit.map(|u| u.as_str()))
+    .bind(&v.start_date)
+    .bind(&v.expected_end_date)
+    .bind(v.status.as_str())
+    .bind(dec_str(v.estimated_budget))
+    .bind(&v.notes)
+    .bind(now)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    get_project(pool, organization_id, &id)
+        .await?
+        .ok_or_else(|| sqlx::Error::RowNotFound)
+}
+
+/// Update a project guarded by optimistic-lock `version`.
+/// Returns Ok(None) when the version is stale or the row is missing.
+pub async fn update_project(
+    pool: &MySqlPool,
+    organization_id: &str,
+    project_id: &str,
+    version: i64,
+    v: &ProjectValues,
+) -> Result<Option<Project>, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE projects SET code = ?, name = ?, client_id = ?, location = ?, project_type = ?,
+            building_type = ?, floors = ?,
+            land_area = ?, land_unit = ?, construction_area = ?, construction_unit = ?,
+            start_date = ?, expected_end_date = ?, status = ?, estimated_budget = ?, notes = ?,
+            version = version + 1, updated_at = ?
+         WHERE id = ? AND organization_id = ? AND version = ?",
+    )
+    .bind(&v.code)
+    .bind(&v.name)
+    .bind(&v.client_id)
+    .bind(&v.location)
+    .bind(v.project_type.as_str())
+    .bind(&v.building_type)
+    .bind(v.floors)
+    .bind(v.land_area.map(format_scaled_decimal))
+    .bind(v.land_unit.map(|u| u.as_str()))
+    .bind(v.construction_area.map(format_scaled_decimal))
+    .bind(v.construction_unit.map(|u| u.as_str()))
+    .bind(&v.start_date)
+    .bind(&v.expected_end_date)
+    .bind(v.status.as_str())
+    .bind(v.estimated_budget.map(format_scaled_decimal))
+    .bind(&v.notes)
+    .bind(now_unix())
+    .bind(project_id)
+    .bind(organization_id)
+    .bind(version)
+    .execute(pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Ok(None);
+    }
+    get_project(pool, organization_id, project_id).await
+}
+
+pub async fn set_project_archived(
+    pool: &MySqlPool,
+    organization_id: &str,
+    project_id: &str,
+    archived: bool,
+) -> Result<Option<Project>, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE projects SET is_archived = ?, version = version + 1, updated_at = ?
+         WHERE id = ? AND organization_id = ?",
+    )
+    .bind(archived as i64)
+    .bind(now_unix())
+    .bind(project_id)
+    .bind(organization_id)
+    .execute(pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Ok(None);
+    }
+    get_project(pool, organization_id, project_id).await
+}
+
+// ---------- dashboard (Phase 3) ----------
+
+pub async fn dashboard_summary(
+    pool: &MySqlPool,
+    organization_id: &str,
+) -> Result<DashboardSummary, sqlx::Error> {
+    let org = get_organization(pool, organization_id)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
+
+    let (total_projects, active_projects, completed_projects): (i64, i64, i64) = sqlx::query_as(
+        "SELECT
+            COUNT(*),
+            CAST(COALESCE(SUM(CASE WHEN status NOT IN ('completed','cancelled') THEN 1 ELSE 0 END),0) AS SIGNED),
+            CAST(COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END),0) AS SIGNED)
+         FROM projects WHERE organization_id = ? AND is_archived = 0",
+    )
+    .bind(organization_id)
+    .fetch_one(pool)
+    .await?;
+
+    let budget_raw: Option<String> = sqlx::query_scalar(
+        "SELECT CAST(SUM(estimated_budget) AS CHAR) FROM projects
+         WHERE organization_id = ? AND is_archived = 0",
+    )
+    .bind(organization_id)
+    .fetch_one(pool)
+    .await?;
+
+    let recent_rows = sqlx::query(&format!(
+        "SELECT {PROJECT_COLUMNS} {PROJECT_FROM}
+         WHERE p.organization_id = ? AND p.is_archived = 0
+         ORDER BY p.updated_at DESC, p.id DESC LIMIT 5"
+    ))
+    .bind(organization_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(DashboardSummary {
+        total_projects,
+        active_projects,
+        completed_projects,
+        total_budget: dec_minor(budget_raw).unwrap_or(0),
+        recent_projects: recent_rows.iter().map(project_from_row).collect(),
+        currency_code: org.currency_code,
+    })
+}
+
+/// Escape LIKE wildcards in user-supplied search text (MySQL `\` escape).
+fn escape_like(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }

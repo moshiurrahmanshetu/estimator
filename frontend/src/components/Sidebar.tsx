@@ -1,4 +1,12 @@
-export type PageId = 'status' | 'users' | 'organization' | 'password';
+export type PageId =
+  | 'dashboard'
+  | 'clients'
+  | 'projects'
+  | 'project-detail'
+  | 'status'
+  | 'users'
+  | 'organization'
+  | 'password';
 
 interface SidebarProps {
   page: PageId;
@@ -28,6 +36,9 @@ export function Sidebar({
     <aside className="sidebar">
       <div className="sidebar-brand">Estimator</div>
       <nav className="sidebar-nav" aria-label="Primary">
+        {link('dashboard', 'Dashboard')}
+        {link('clients', 'Clients')}
+        {link('projects', 'Projects')}
         {link('status', 'System Status')}
         {showUsers && link('users', 'Users')}
         {link('organization', 'Organization')}

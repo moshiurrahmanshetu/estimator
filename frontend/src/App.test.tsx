@@ -43,7 +43,9 @@ describe('App auth gate', () => {
     await user.type(screen.getByLabelText('Password'), 'correct horse battery');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
 
-    expect(await screen.findByText('mysql')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: 'Dashboard' }),
+    ).toBeInTheDocument();
     expect(screen.getByText('Users')).toBeInTheDocument();
   });
 
@@ -68,7 +70,7 @@ describe('App auth gate', () => {
       }),
     });
     render(<App client={client} />);
-    await screen.findByText('mysql');
+    await screen.findByRole('heading', { name: 'Dashboard' });
     expect(screen.queryByText('Users')).not.toBeInTheDocument();
     expect(screen.getByText('Organization')).toBeInTheDocument();
   });

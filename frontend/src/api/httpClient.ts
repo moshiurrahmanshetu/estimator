@@ -2,15 +2,24 @@ import { ApiError, type ApiClient } from './client';
 import type {
   AuthStateResponse,
   ChangePasswordRequest,
+  Client,
+  CreateClientRequest,
+  CreateProjectRequest,
   CreateUserRequest,
+  DashboardSummary,
   HealthError,
+  ListProjectsParams,
   LoginRequest,
   Organization,
+  Project,
+  ProjectListResponse,
   RecoveryResetResult,
   SessionInfo,
   SetupResult,
   SystemStatus,
+  UpdateClientRequest,
   UpdateOrganizationRequest,
+  UpdateProjectRequest,
   UpdateUserRequest,
   User,
 } from './types';
@@ -139,6 +148,72 @@ export function createHttpClient(baseUrl = ''): ApiClient {
 
     async updateOrganization(req: UpdateOrganizationRequest): Promise<Organization> {
       return request<Organization>('PATCH', '/api/org', req);
+    },
+
+    async listClients(search?: string, includeArchived?: boolean): Promise<Client[]> {
+      const params = new URLSearchParams();
+      if (search) params.set('search', search);
+      if (includeArchived) params.set('include_archived', 'true');
+      const qs = params.toString();
+      return request<Client[]>('GET', `/api/clients${qs ? `?${qs}` : ''}`);
+    },
+
+    async getClient(id: string): Promise<Client> {
+      return request<Client>('GET', `/api/clients/${encodeURIComponent(id)}`);
+    },
+
+    async createClient(req: CreateClientRequest): Promise<Client> {
+      return request<Client>('POST', '/api/clients', req);
+    },
+
+    async updateClient(id: string, req: UpdateClientRequest): Promise<Client> {
+      return request<Client>('PATCH', `/api/clients/${encodeURIComponent(id)}`, req);
+    },
+
+    async archiveClient(id: string): Promise<Client> {
+      return request<Client>('POST', `/api/clients/${encodeURIComponent(id)}/archive`, {});
+    },
+
+    async restoreClient(id: string): Promise<Client> {
+      return request<Client>('POST', `/api/clients/${encodeURIComponent(id)}/restore`, {});
+    },
+
+    async listProjects(params: ListProjectsParams = {}): Promise<ProjectListResponse> {
+      const qs = new URLSearchParams();
+      if (params.search) qs.set('search', params.search);
+      if (params.status) qs.set('status', params.status);
+      if (params.project_type) qs.set('project_type', params.project_type);
+      if (params.include_archived) qs.set('include_archived', 'true');
+      if (params.sort) qs.set('sort', params.sort);
+      if (params.order) qs.set('order', params.order);
+      if (params.page !== undefined) qs.set('page', String(params.page));
+      if (params.page_size !== undefined) qs.set('page_size', String(params.page_size));
+      const query = qs.toString();
+      return request<ProjectListResponse>('GET', `/api/projects${query ? `?${query}` : ''}`);
+    },
+
+    async getProject(id: string): Promise<Project> {
+      return request<Project>('GET', `/api/projects/${encodeURIComponent(id)}`);
+    },
+
+    async createProject(req: CreateProjectRequest): Promise<Project> {
+      return request<Project>('POST', '/api/projects', req);
+    },
+
+    async updateProject(id: string, req: UpdateProjectRequest): Promise<Project> {
+      return request<Project>('PATCH', `/api/projects/${encodeURIComponent(id)}`, req);
+    },
+
+    async archiveProject(id: string): Promise<Project> {
+      return request<Project>('POST', `/api/projects/${encodeURIComponent(id)}/archive`, {});
+    },
+
+    async restoreProject(id: string): Promise<Project> {
+      return request<Project>('POST', `/api/projects/${encodeURIComponent(id)}/restore`, {});
+    },
+
+    async getDashboard(): Promise<DashboardSummary> {
+      return request<DashboardSummary>('GET', '/api/dashboard');
     },
   };
 }

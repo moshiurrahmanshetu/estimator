@@ -163,6 +163,19 @@ pub fn run() {
             commands::update_user,
             commands::get_organization,
             commands::update_organization,
+            commands::list_clients,
+            commands::get_client,
+            commands::create_client,
+            commands::update_client,
+            commands::archive_client,
+            commands::restore_client,
+            commands::list_projects,
+            commands::get_project,
+            commands::create_project,
+            commands::update_project,
+            commands::archive_project,
+            commands::restore_project,
+            commands::dashboard,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {
@@ -208,7 +221,7 @@ mod tests {
                 rows.iter().map(|(k, v)| (k.as_str(), v.as_str())),
             ),
         };
-        assert_eq!(status.schema_version.as_deref(), Some("2"));
+        assert_eq!(status.schema_version.as_deref(), Some("3"));
 
         let state = test_state(pool.clone());
         let loaded = load_status(&state).await.unwrap();
@@ -232,7 +245,14 @@ mod tests {
     async fn sqlite_auth_tables_exist_after_migration() {
         let dir = tempfile::tempdir().unwrap();
         let pool = open_database(&database_path(dir.path())).await.unwrap();
-        for table in ["organizations", "users", "sessions", "audit_log"] {
+        for table in [
+            "organizations",
+            "users",
+            "sessions",
+            "audit_log",
+            "clients",
+            "projects",
+        ] {
             let count: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
             )
@@ -337,21 +357,28 @@ mod tests {
             pool.close().await;
         }
 
-        // Normal startup path applies only 0002.
+        // Normal startup path applies 0002 and 0003.
         let pool = open_database(&db_path).await.unwrap();
         let v: String =
             sqlx::query_scalar("SELECT meta_value FROM app_meta WHERE meta_key = 'schema_version'")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(v, "2");
+        assert_eq!(v, "3");
         let marker: String =
             sqlx::query_scalar("SELECT meta_value FROM app_meta WHERE meta_key = 'marker'")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
         assert_eq!(marker, "keep-me");
-        for table in ["organizations", "users", "sessions", "audit_log"] {
+        for table in [
+            "organizations",
+            "users",
+            "sessions",
+            "audit_log",
+            "clients",
+            "projects",
+        ] {
             let n: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
             )

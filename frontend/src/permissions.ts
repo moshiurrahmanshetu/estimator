@@ -13,6 +13,21 @@ export function canManageOrganization(role: Role): boolean {
   return role === 'company_admin';
 }
 
+/** Mirror of `Permission::EditClients` / `EditProjects` in crates/core. */
+export function canEditProjects(role: Role): boolean {
+  return (
+    role === 'company_admin' ||
+    role === 'project_manager' ||
+    role === 'engineer' ||
+    role === 'estimator'
+  );
+}
+
+/** Mirror of `Permission::ArchiveClients` / `ArchiveProjects`. */
+export function canArchiveProjects(role: Role): boolean {
+  return role === 'company_admin' || role === 'project_manager';
+}
+
 export function roleLabel(role: Role): string {
   switch (role) {
     case 'company_admin':

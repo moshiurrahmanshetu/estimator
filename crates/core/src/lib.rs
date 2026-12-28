@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod domain;
 pub mod permissions;
 pub mod security;
 pub mod types;
@@ -16,6 +17,13 @@ pub use security::{
     verify_password,
 };
 pub use types::validation::{clean_optional, is_valid_email, normalize_email, validate_password};
+pub use domain::{
+    format_scaled_decimal, is_valid_iso_date, parse_client_input, parse_project_input,
+    parse_scaled_decimal, AreaUnit, Client, ClientInput, ClientValues, CommandError,
+    CreateClientRequest, CreateProjectRequest, DashboardSummary, FieldError, ListProjectsRequest,
+    Project, ProjectInput, ProjectListResponse, ProjectStatus, ProjectType, ProjectValues,
+    UpdateClientRequest, UpdateProjectRequest, DECIMAL_SCALE,
+};
 pub use types::{
     validation, ApiError, AuthStateResponse, ChangePasswordRequest, CreateUserRequest,
     LoginRequest, Organization, RecoveryResetRequest, RecoveryResetResult, SessionInfo,

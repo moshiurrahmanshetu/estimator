@@ -325,6 +325,34 @@ pub async fn change_password(
     Ok(Json(()))
 }
 
+/// Audit a create/edit/archive/restore on a company-owned entity
+/// (client, project, ...). The entity id is stored in `detail`.
+pub(crate) async fn audit_entity(
+    state: &AppState,
+    auth: &AuthContext,
+    ip: Option<SocketAddr>,
+    action: &str,
+    entity_id: &str,
+    detail: Option<&str>,
+) {
+    let ip_str = ip.map(|a| a.ip().to_string());
+    let detail_string = match detail {
+        Some(d) => format!("id={entity_id};{d}"),
+        None => format!("id={entity_id}"),
+    };
+    let entry = db::AuditEntry {
+        organization_id: Some(auth.organization_id()),
+        actor_user_id: Some(&auth.user.id),
+        action,
+        target_user_id: None,
+        detail: Some(detail_string.as_str()),
+        ip_address: ip_str.as_deref(),
+    };
+    if let Err(e) = db::insert_audit(&state.pool, &entry).await {
+        tracing::warn!(error = %e, "failed to write audit log");
+    }
+}
+
 pub(crate) async fn audit_login(
     state: &AppState,
     organization_id: Option<&str>,

@@ -520,12 +520,29 @@ async fn update_organization_inner(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let currency_code = match req.currency_code {
+        Some(code) => {
+            let code = code.trim().to_uppercase();
+            if !estimator_core::validation::is_valid_currency_code(&code) {
+                return Err(err(
+                    "currency must be a 3-letter ISO 4217 code (e.g. BDT)",
+                ));
+            }
+            code
+        }
+        None => db::get_organization(&state.pool, &session.user.organization_id)
+            .await
+            .map_err(|e| err(format!("database error: {e}")))?
+            .map(|o| o.currency_code)
+            .unwrap_or_else(|| "BDT".to_owned()),
+    };
     db::update_organization(
         &state.pool,
         &session.user.organization_id,
         name,
         address,
         phone,
+        &currency_code,
     )
     .await
     .map_err(|e| err(format!("database error: {e}")))?;
@@ -628,6 +645,470 @@ pub async fn system_status(
     state: tauri::State<'_, AppState>,
 ) -> Result<estimator_core::SystemStatus, String> {
     crate::load_status(state.inner()).await
+}
+
+// ---------- Phase 3: clients, projects, dashboard ----------
+//
+// These commands return `CommandError` so field-level validation problems
+// reach the UI (`{ message, fields }`), matching the web API's 422 body.
+
+use estimator_core::{
+    parse_client_input, parse_project_input, Client, CommandError, CreateClientRequest,
+    CreateProjectRequest, DashboardSummary, ListProjectsRequest, Project, ProjectListResponse,
+    UpdateClientRequest, UpdateProjectRequest,
+};
+
+fn cerr(message: impl Into<String>) -> CommandError {
+    CommandError::new(message)
+}
+
+fn db_err(e: sqlx::Error) -> CommandError {
+    cerr(format!("database error: {e}"))
+}
+
+fn require_session3(state: &AppState) -> Result<SessionInfo, CommandError> {
+    require_session(state).map_err(cerr)
+}
+
+fn require_perm3(session: &SessionInfo, permission: Permission) -> Result<(), CommandError> {
+    require_perm(session, permission).map_err(cerr)
+}
+
+async fn audit3(
+    state: &AppState,
+    organization_id: &str,
+    actor_user_id: &str,
+    action: &str,
+    entity_id: &str,
+    detail: Option<&str>,
+) {
+    let detail_string = match detail {
+        Some(d) => format!("id={entity_id};{d}"),
+        None => format!("id={entity_id}"),
+    };
+    let entry = AuditEntry {
+        organization_id: Some(organization_id),
+        actor_user_id: Some(actor_user_id),
+        action,
+        target_user_id: None,
+        detail: Some(detail_string.as_str()),
+    };
+    if let Err(e) = db::insert_audit(&state.pool, &entry).await {
+        tracing::warn!(error = %e, "failed to write audit log");
+    }
+}
+
+// ----- clients -----
+
+async fn list_clients_inner(
+    state: &AppState,
+    search: Option<String>,
+    include_archived: Option<bool>,
+) -> Result<Vec<Client>, CommandError> {
+    let session = require_session3(state)?;
+    require_perm3(&session, Permission::ViewClients)?;
+    let search = search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    db::list_clients(
+        &state.pool,
+        &session.user.organization_id,
+        search.as_deref(),
+        include_archived.unwrap_or(false),
+    )
+    .await
+    .map_err(db_err)
+}
+
+async fn get_client_inner(state: &AppState, client_id: String) -> Result<Client, CommandError> {
+    let session = require_session3(state)?;
+    require_perm3(&session, Permission::ViewClients)?;
+    db::get_client(&state.pool, &session.user.organization_id, &client_id)
+        .await
+        .map_err(db_err)?
+        .ok_or_else(|| cerr("client not found"))
+}
+
+async fn create_client_inner(
+    state: &AppState,
+    req: CreateClientRequest,
+) -> Result<Client, CommandError> {
+    let session = require_session3(state)?;
+    require_perm3(&session, Permission::EditClients)?;
+    let values = parse_client_input(&req.input).map_err(CommandError::validation)?;
+    let client = db::insert_client(&state.pool, &session.user.organization_id, &values)
+        .await
+        .map_err(db_err)?;
+    audit3(
+        state,
+        &session.user.organization_id,
+        &session.user.id,
+        "client_created",
+        &client.id,
+        None,
+    )
+    .await;
+    Ok(client)
+}
+
+async fn update_client_inner(
+    state: &AppState,
+    client_id: String,
+    req: UpdateClientRequest,
+) -> Result<Client, CommandError> {
+    let session = require_session3(state)?;
+    require_perm3(&session, Permission::EditClients)?;
+    let values = parse_client_input(&req.input).map_err(CommandError::validation)?;
+    if db::get_client(&state.pool, &session.user.organization_id, &client_id)
+        .await
+        .map_err(db_err)?
+        .is_none()
+    {
+        return Err(cerr("client not found"));
+    }
+    let updated = db::update_client(
+        &state.pool,
+        &session.user.organization_id,
+        &client_id,
+        req.version,
+        &values,
+    )
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| {
+        cerr("this client was changed by someone else; reload and try again")
+    })?;
+    audit3(
+        state,
+        &session.user.organization_id,
+        &session.user.id,
+        "client_updated",
+        &updated.id,
+        Some(&format!("version={}", req.version)),
+    )
+    .await;
+    Ok(updated)
+}
+
+async fn set_client_archived_inner(
+    state: &AppState,
+    client_id: String,
+    archived: bool,
+    action: &'static str,
+) -> Result<Client, CommandError> {
+    let session = require_session3(state)?;
+    require_perm3(&session, Permission::ArchiveClients)?;
+    let client = db::set_client_archived(
+        &state.pool,
+        &session.user.organization_id,
+        &client_id,
+        archived,
+    )
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| cerr("client not found"))?;
+    audit3(
+        state,
+        &session.user.organization_id,
+        &session.user.id,
+        action,
+        &client.id,
+        None,
+    )
+    .await;
+    Ok(client)
+}
+
+// ----- projects -----
+
+fn project_sort(sort: Option<&str>) -> &'static str {
+    db::project_sort_column(sort)
+}
+
+async fn list_projects_inner(
+    state: &AppState,
+    req: ListProjectsRequest,
+) -> Result<ProjectListResponse, CommandError> {
+    let session = require_session3(state)?;
+    require_perm3(&session, Permission::ViewProjects)?;
+    let page = req.page.unwrap_or(1).max(1);
+    let page_size = req.page_size.unwrap_or(20).clamp(1, 100);
+    let descending = !matches!(req.order.as_deref(), Some("asc"));
+    let search = req
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (items, total) = db::list_projects(
+        &state.pool,
+        &session.user.organization_id,
+        search,
+        req.status,
+        req.project_type,
+        req.include_archived.unwrap_or(false),
+        project_sort(req.sort.as_deref()),
+        descending,
+        page,
+        page_size,
+    )
+    .await
+    .map_err(db_err)?;
+    Ok(ProjectListResponse {
+        items,
+        total,
+        page,
+        page_size,
+    })
+}
+
+async fn get_project_inner(state: &AppState, project_id: String) -> Result<Project, CommandError> {
+    let session = require_session3(state)?;
+    require_perm3(&session, Permission::ViewProjects)?;
+    db::get_project(&state.pool, &session.user.organization_id, &project_id)
+        .await
+        .map_err(db_err)?
+        .ok_or_else(|| cerr("project not found"))
+}
+
+async fn check_project_client(
+    state: &AppState,
+    organization_id: &str,
+    client_id: Option<&str>,
+) -> Result<(), CommandError> {
+    if let Some(id) = client_id {
+        if !db::client_in_org(&state.pool, organization_id, id)
+            .await
+            .map_err(db_err)?
+        {
+            return Err(CommandError::validation(vec![
+                estimator_core::FieldError {
+                    field: "client_id".to_owned(),
+                    message: "client does not belong to this organization".to_owned(),
+                },
+            ]));
+        }
+    }
+    Ok(())
+}
+
+async fn create_project_inner(
+    state: &AppState,
+    req: CreateProjectRequest,
+) -> Result<Project, CommandError> {
+    let session = require_session3(state)?;
+    require_perm3(&session, Permission::EditProjects)?;
+    let values = parse_project_input(&req.input).map_err(CommandError::validation)?;
+    check_project_client(state, &session.user.organization_id, values.client_id.as_deref()).await?;
+    if db::project_code_taken(&state.pool, &session.user.organization_id, &values.code, None)
+        .await
+        .map_err(db_err)?
+    {
+        return Err(cerr("a project with this code already exists"));
+    }
+    let project = db::insert_project(&state.pool, &session.user.organization_id, &values)
+        .await
+        .map_err(db_err)?;
+    audit3(
+        state,
+        &session.user.organization_id,
+        &session.user.id,
+        "project_created",
+        &project.id,
+        Some(&format!("code={}", project.code)),
+    )
+    .await;
+    Ok(project)
+}
+
+async fn update_project_inner(
+    state: &AppState,
+    project_id: String,
+    req: UpdateProjectRequest,
+) -> Result<Project, CommandError> {
+    let session = require_session3(state)?;
+    require_perm3(&session, Permission::EditProjects)?;
+    let values = parse_project_input(&req.input).map_err(CommandError::validation)?;
+    check_project_client(state, &session.user.organization_id, values.client_id.as_deref()).await?;
+    if db::get_project(&state.pool, &session.user.organization_id, &project_id)
+        .await
+        .map_err(db_err)?
+        .is_none()
+    {
+        return Err(cerr("project not found"));
+    }
+    if db::project_code_taken(
+        &state.pool,
+        &session.user.organization_id,
+        &values.code,
+        Some(&project_id),
+    )
+    .await
+    .map_err(db_err)?
+    {
+        return Err(cerr("a project with this code already exists"));
+    }
+    let updated = db::update_project(
+        &state.pool,
+        &session.user.organization_id,
+        &project_id,
+        req.version,
+        &values,
+    )
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| cerr("this project was changed by someone else; reload and try again"))?;
+    audit3(
+        state,
+        &session.user.organization_id,
+        &session.user.id,
+        "project_updated",
+        &updated.id,
+        Some(&format!("code={};version={}", updated.code, req.version)),
+    )
+    .await;
+    Ok(updated)
+}
+
+async fn set_project_archived_inner(
+    state: &AppState,
+    project_id: String,
+    archived: bool,
+    action: &'static str,
+) -> Result<Project, CommandError> {
+    let session = require_session3(state)?;
+    require_perm3(&session, Permission::ArchiveProjects)?;
+    let project = db::set_project_archived(
+        &state.pool,
+        &session.user.organization_id,
+        &project_id,
+        archived,
+    )
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| cerr("project not found"))?;
+    audit3(
+        state,
+        &session.user.organization_id,
+        &session.user.id,
+        action,
+        &project.id,
+        None,
+    )
+    .await;
+    Ok(project)
+}
+
+async fn dashboard_inner(state: &AppState) -> Result<DashboardSummary, CommandError> {
+    let session = require_session3(state)?;
+    require_perm3(&session, Permission::ViewDashboard)?;
+    db::dashboard_summary(&state.pool, &session.user.organization_id)
+        .await
+        .map_err(db_err)
+}
+
+// ----- Tauri command wrappers -----
+
+#[tauri::command]
+pub async fn list_clients(
+    state: State<'_, AppState>,
+    search: Option<String>,
+    include_archived: Option<bool>,
+) -> Result<Vec<Client>, CommandError> {
+    list_clients_inner(state.inner(), search, include_archived).await
+}
+
+#[tauri::command]
+pub async fn get_client(state: State<'_, AppState>, client_id: String) -> Result<Client, CommandError> {
+    get_client_inner(state.inner(), client_id).await
+}
+
+#[tauri::command]
+pub async fn create_client(
+    state: State<'_, AppState>,
+    req: CreateClientRequest,
+) -> Result<Client, CommandError> {
+    create_client_inner(state.inner(), req).await
+}
+
+#[tauri::command]
+pub async fn update_client(
+    state: State<'_, AppState>,
+    client_id: String,
+    req: UpdateClientRequest,
+) -> Result<Client, CommandError> {
+    update_client_inner(state.inner(), client_id, req).await
+}
+
+#[tauri::command]
+pub async fn archive_client(
+    state: State<'_, AppState>,
+    client_id: String,
+) -> Result<Client, CommandError> {
+    set_client_archived_inner(state.inner(), client_id, true, "client_archived").await
+}
+
+#[tauri::command]
+pub async fn restore_client(
+    state: State<'_, AppState>,
+    client_id: String,
+) -> Result<Client, CommandError> {
+    set_client_archived_inner(state.inner(), client_id, false, "client_restored").await
+}
+
+#[tauri::command]
+pub async fn list_projects(
+    state: State<'_, AppState>,
+    req: ListProjectsRequest,
+) -> Result<ProjectListResponse, CommandError> {
+    list_projects_inner(state.inner(), req).await
+}
+
+#[tauri::command]
+pub async fn get_project(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Project, CommandError> {
+    get_project_inner(state.inner(), project_id).await
+}
+
+#[tauri::command]
+pub async fn create_project(
+    state: State<'_, AppState>,
+    req: CreateProjectRequest,
+) -> Result<Project, CommandError> {
+    create_project_inner(state.inner(), req).await
+}
+
+#[tauri::command]
+pub async fn update_project(
+    state: State<'_, AppState>,
+    project_id: String,
+    req: UpdateProjectRequest,
+) -> Result<Project, CommandError> {
+    update_project_inner(state.inner(), project_id, req).await
+}
+
+#[tauri::command]
+pub async fn archive_project(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Project, CommandError> {
+    set_project_archived_inner(state.inner(), project_id, true, "project_archived").await
+}
+
+#[tauri::command]
+pub async fn restore_project(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Project, CommandError> {
+    set_project_archived_inner(state.inner(), project_id, false, "project_restored").await
+}
+
+#[tauri::command]
+pub async fn dashboard(state: State<'_, AppState>) -> Result<DashboardSummary, CommandError> {
+    dashboard_inner(state.inner()).await
 }
 
 #[cfg(test)]
@@ -745,6 +1226,7 @@ mod tests {
                 name: "New Name".to_owned(),
                 address: None,
                 phone: None,
+                currency_code: None,
             },
         )
         .await
@@ -913,4 +1395,326 @@ mod tests {
             "brand new password!!"
         ));
     }
+
+    // ---------- Phase 3: clients / projects / dashboard ----------
+
+    use estimator_core::{
+        AreaUnit, ClientInput, ProjectInput, ProjectStatus, ProjectType,
+    };
+
+    fn client_input(name: &str) -> ClientInput {
+        ClientInput {
+            name: name.to_owned(),
+            company: Some("ACME".to_owned()),
+            phone: None,
+            email: Some("c@example.com".to_owned()),
+            address: None,
+            notes: None,
+        }
+    }
+
+    fn project_input(code: &str) -> ProjectInput {
+        ProjectInput {
+            code: code.to_owned(),
+            name: "Tower A".to_owned(),
+            project_type: ProjectType::Residential,
+            status: ProjectStatus::Planning,
+            estimated_budget: Some("1500.75".to_owned()),
+            land_area: Some("1200.5".to_owned()),
+            land_unit: Some(AreaUnit::SqM),
+            construction_area: Some("5000".to_owned()),
+            construction_unit: Some(AreaUnit::SqFt),
+            ..Default::default()
+        }
+    }
+
+    async fn admin_state() -> (tempfile::TempDir, AppState) {
+        let (dir, state) = fresh_state().await;
+        setup_organization_inner(&state, setup_req()).await.unwrap();
+        (dir, state)
+    }
+
+    #[tokio::test]
+    async fn phase3_client_project_decimal_roundtrip_and_stale_edit() {
+        let (_dir, state) = admin_state().await;
+
+        // Client CRUD + archive/restore.
+        let client = create_client_inner(
+            &state,
+            CreateClientRequest {
+                input: client_input("  Ahmed Builders  "),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(client.name, "Ahmed Builders"); // trimmed by validation
+        assert_eq!(client.version, 1);
+
+        // Validation error carries field info.
+        let err = create_client_inner(
+            &state,
+            CreateClientRequest {
+                input: client_input("   "),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.fields.is_some(), "expected field errors: {err:?}");
+
+        let updated = update_client_inner(
+            &state,
+            client.id.clone(),
+            UpdateClientRequest {
+                input: client_input("Ahmed & Co"),
+                version: 1,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated.version, 2);
+        let stale = update_client_inner(
+            &state,
+            client.id.clone(),
+            UpdateClientRequest {
+                input: client_input("Hijack"),
+                version: 1,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            stale.message.contains("changed by someone else"),
+            "{stale:?}"
+        );
+
+        set_client_archived_inner(&state, client.id.clone(), true, "client_archived")
+            .await
+            .unwrap();
+        let visible = list_clients_inner(&state, None, Some(false)).await.unwrap();
+        assert!(visible.is_empty());
+        let all = list_clients_inner(&state, None, Some(true)).await.unwrap();
+        assert_eq!(all.len(), 1);
+        set_client_archived_inner(&state, client.id.clone(), false, "client_restored")
+            .await
+            .unwrap();
+        assert_eq!(
+            list_clients_inner(&state, None, Some(false))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Project: decimals stored as scaled integers and returned exactly.
+        let client_id = client.id.clone();
+        let mut input = project_input("BLD-01");
+        input.client_id = Some(client_id.clone());
+        let project = create_project_inner(&state, CreateProjectRequest { input: input.clone() })
+            .await
+            .unwrap();
+        assert_eq!(project.estimated_budget, Some(150075));
+        assert_eq!(project.land_area, Some(120050));
+        assert_eq!(project.construction_area, Some(500000));
+        assert_eq!(project.version, 1);
+
+        // Duplicate code rejected.
+        let dup = create_project_inner(
+            &state,
+            CreateProjectRequest {
+                input: project_input("BLD-01"),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(dup.message.contains("already exists"), "{dup:?}");
+
+        // Unknown client rejected with a field error.
+        let mut bad = project_input("BLD-02");
+        bad.client_id = Some("no-such-client".to_owned());
+        let err = create_project_inner(&state, CreateProjectRequest { input: bad })
+            .await
+            .unwrap_err();
+        assert!(
+            err.fields
+                .as_ref()
+                .is_some_and(|f| f.iter().any(|e| e.field == "client_id")),
+            "{err:?}"
+        );
+
+        // Stale project edit rejected; fresh edit bumps version.
+        let mut upd_input = project_input("BLD-01");
+        upd_input.name = "Tower A v2".to_owned();
+        upd_input.client_id = Some(client_id);
+        let ok = update_project_inner(
+            &state,
+            project.id.clone(),
+            UpdateProjectRequest {
+                input: upd_input.clone(),
+                version: 1,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok.version, 2);
+        let stale = update_project_inner(
+            &state,
+            project.id.clone(),
+            UpdateProjectRequest {
+                input: upd_input,
+                version: 1,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            stale.message.contains("changed by someone else"),
+            "{stale:?}"
+        );
+
+        // Filters + pagination.
+        let list = list_projects_inner(
+            &state,
+            ListProjectsRequest {
+                status: Some(ProjectStatus::Planning),
+                page_size: Some(10),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(list.total, 1);
+        assert_eq!(list.items[0].id, project.id);
+        let none = list_projects_inner(
+            &state,
+            ListProjectsRequest {
+                status: Some(ProjectStatus::Completed),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(none.total, 0);
+
+        // Archive hides; restore shows; dashboard aggregates.
+        set_project_archived_inner(&state, project.id.clone(), true, "project_archived")
+            .await
+            .unwrap();
+        assert_eq!(
+            list_projects_inner(&state, ListProjectsRequest::default())
+                .await
+                .unwrap()
+                .total,
+            0
+        );
+        set_project_archived_inner(&state, project.id.clone(), false, "project_restored")
+            .await
+            .unwrap();
+
+        let dash = dashboard_inner(&state).await.unwrap();
+        assert_eq!(dash.total_projects, 1);
+        assert_eq!(dash.active_projects, 1);
+        assert_eq!(dash.completed_projects, 0);
+        assert_eq!(dash.total_budget, 150075);
+        assert_eq!(dash.currency_code, "BDT");
+        assert_eq!(dash.recent_projects.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn phase3_permissions_viewer_read_only_engineer_edits() {
+        let (_dir, state) = admin_state().await;
+
+        // Viewer: can list/view, cannot create/edit/archive.
+        let org_id = {
+            let sess = state.session.lock().unwrap();
+            sess.as_ref().unwrap().user.organization_id.clone()
+        };
+        db::insert_user(
+            &state.pool,
+            &org_id,
+            "viewer3@example.com",
+            "V",
+            &hash_password("viewer password 1").unwrap(),
+            Role::Viewer,
+        )
+        .await
+        .unwrap();
+        logout_inner(&state).await.unwrap();
+        login_inner(&state, login_req("viewer3@example.com", "viewer password 1"))
+            .await
+            .unwrap();
+
+        assert!(list_clients_inner(&state, None, None).await.is_ok());
+        assert!(list_projects_inner(&state, ListProjectsRequest::default()).await.is_ok());
+        assert!(dashboard_inner(&state).await.is_ok());
+        assert!(
+            create_client_inner(
+                &state,
+                CreateClientRequest {
+                    input: client_input("Nope")
+                }
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            create_project_inner(
+                &state,
+                CreateProjectRequest {
+                    input: project_input("V-1")
+                }
+            )
+            .await
+            .is_err()
+        );
+
+        // Engineer: can create and edit, cannot archive.
+        logout_inner(&state).await.unwrap();
+        db::insert_user(
+            &state.pool,
+            &org_id,
+            "eng3@example.com",
+            "E",
+            &hash_password("engineer password 1").unwrap(),
+            Role::Engineer,
+        )
+        .await
+        .unwrap();
+        login_inner(&state, login_req("eng3@example.com", "engineer password 1"))
+            .await
+            .unwrap();
+
+        let client = create_client_inner(
+            &state,
+            CreateClientRequest {
+                input: client_input("Eng Client"),
+            },
+        )
+        .await
+        .unwrap();
+        let project = create_project_inner(
+            &state,
+            CreateProjectRequest {
+                input: project_input("ENG-1"),
+            },
+        )
+        .await
+        .unwrap();
+        update_client_inner(
+            &state,
+            client.id.clone(),
+            UpdateClientRequest {
+                input: client_input("Eng Client 2"),
+                version: client.version,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            set_project_archived_inner(&state, project.id.clone(), true, "project_archived")
+                .await
+                .is_err(),
+            "engineer must not archive"
+        );
+    }
+
 }

@@ -26,6 +26,7 @@ export function OrganizationPage({
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');
   const [phone, setPhone] = useState('');
+  const [currency, setCurrency] = useState('');
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -37,6 +38,7 @@ export function OrganizationPage({
         setName(o.name);
         setAddress(o.address ?? '');
         setPhone(o.phone ?? '');
+        setCurrency(o.currency_code ?? 'BDT');
         setDirty(false);
         setError(null);
       })
@@ -57,6 +59,7 @@ export function OrganizationPage({
         setName(o.name);
         setAddress(o.address ?? '');
         setPhone(o.phone ?? '');
+        setCurrency(o.currency_code ?? 'BDT');
         setDirty(false);
       })
       .catch((cause: unknown) => {
@@ -81,6 +84,7 @@ export function OrganizationPage({
       name,
       address: address || null,
       phone: phone || null,
+      currency_code: currency.trim().toUpperCase() || null,
     };
     try {
       const updated = await client.updateOrganization(req);
@@ -147,6 +151,19 @@ export function OrganizationPage({
               disabled={!canEdit}
               onChange={(e) => {
                 setPhone(e.target.value);
+                setDirty(true);
+              }}
+            />
+          </label>
+          <label>
+            Currency (ISO 4217)
+            <input
+              value={currency}
+              disabled={!canEdit}
+              maxLength={3}
+              placeholder="BDT"
+              onChange={(e) => {
+                setCurrency(e.target.value);
                 setDirty(true);
               }}
             />

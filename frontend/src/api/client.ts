@@ -1,16 +1,25 @@
 import type {
   AuthStateResponse,
   ChangePasswordRequest,
+  Client,
+  CreateClientRequest,
+  CreateProjectRequest,
   CreateUserRequest,
+  DashboardSummary,
+  ListProjectsParams,
   LoginRequest,
   Organization,
+  Project,
+  ProjectListResponse,
   RecoveryResetRequest,
   RecoveryResetResult,
   SessionInfo,
   SetupOrganizationRequest,
   SetupResult,
   SystemStatus,
+  UpdateClientRequest,
   UpdateOrganizationRequest,
+  UpdateProjectRequest,
   UpdateUserRequest,
   User,
 } from './types';
@@ -52,4 +61,19 @@ export interface ApiClient {
   updateUser(id: string, req: UpdateUserRequest): Promise<User>;
   getOrganization(): Promise<Organization>;
   updateOrganization(req: UpdateOrganizationRequest): Promise<Organization>;
+  // ----- Phase 3: clients -----
+  listClients(search?: string, includeArchived?: boolean): Promise<Client[]>;
+  getClient(id: string): Promise<Client>;
+  createClient(req: CreateClientRequest): Promise<Client>;
+  updateClient(id: string, req: UpdateClientRequest): Promise<Client>;
+  archiveClient(id: string): Promise<Client>;
+  restoreClient(id: string): Promise<Client>;
+  // ----- Phase 3: projects & dashboard -----
+  listProjects(params?: ListProjectsParams): Promise<ProjectListResponse>;
+  getProject(id: string): Promise<Project>;
+  createProject(req: CreateProjectRequest): Promise<Project>;
+  updateProject(id: string, req: UpdateProjectRequest): Promise<Project>;
+  archiveProject(id: string): Promise<Project>;
+  restoreProject(id: string): Promise<Project>;
+  getDashboard(): Promise<DashboardSummary>;
 }

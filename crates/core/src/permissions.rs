@@ -49,12 +49,27 @@ impl Role {
     /// Phase 2 rules:
     /// - every authenticated user may view the app and change their own password
     /// - only Company Admin manages users and organization details
+    ///
+    /// Phase 3 rules (clients, projects, dashboard):
+    /// - Company Admin and Project Manager: everything (incl. archive/restore)
+    /// - Engineer and Estimator: view, create, edit
+    /// - Accountant and Viewer: view only
     pub fn can(self, permission: Permission) -> bool {
+        use Permission::*;
         match permission {
-            Permission::ViewApp | Permission::ChangeOwnPassword => true,
-            Permission::ManageUsers | Permission::ManageOrganization => {
-                matches!(self, Role::CompanyAdmin)
+            ViewApp
+            | ChangeOwnPassword
+            | ViewClients
+            | ViewProjects
+            | ViewDashboard => true,
+            EditClients | EditProjects => matches!(
+                self,
+                Role::CompanyAdmin | Role::ProjectManager | Role::Engineer | Role::Estimator
+            ),
+            ArchiveClients | ArchiveProjects => {
+                matches!(self, Role::CompanyAdmin | Role::ProjectManager)
             }
+            ManageUsers | ManageOrganization => matches!(self, Role::CompanyAdmin),
         }
     }
 }
@@ -70,6 +85,20 @@ pub enum Permission {
     ManageOrganization,
     /// Change the caller's own password.
     ChangeOwnPassword,
+    /// View clients.
+    ViewClients,
+    /// Create and edit clients.
+    EditClients,
+    /// Archive and restore clients.
+    ArchiveClients,
+    /// View projects.
+    ViewProjects,
+    /// Create and edit projects.
+    EditProjects,
+    /// Archive and restore projects.
+    ArchiveProjects,
+    /// View the dashboard summary.
+    ViewDashboard,
 }
 
 #[cfg(test)]
@@ -116,6 +145,37 @@ mod tests {
                 role.can(Permission::ManageOrganization),
                 expected,
                 "{role:?} org"
+            );
+        }
+    }
+
+    #[test]
+    fn phase3_permission_matrix() {
+        use Permission::*;
+        // View permissions: every role.
+        for role in ALL_ROLES {
+            for p in [ViewClients, ViewProjects, ViewDashboard] {
+                assert!(role.can(p), "{role:?} should have {p:?}");
+            }
+        }
+        // Edit: admin, PM, engineer, estimator — not accountant/viewer.
+        for role in ALL_ROLES {
+            let can_edit = matches!(
+                role,
+                Role::CompanyAdmin | Role::ProjectManager | Role::Engineer | Role::Estimator
+            );
+            assert_eq!(role.can(EditClients), can_edit, "{role:?} edit clients");
+            assert_eq!(role.can(EditProjects), can_edit, "{role:?} edit projects");
+            let can_archive = matches!(role, Role::CompanyAdmin | Role::ProjectManager);
+            assert_eq!(
+                role.can(ArchiveClients),
+                can_archive,
+                "{role:?} archive clients"
+            );
+            assert_eq!(
+                role.can(ArchiveProjects),
+                can_archive,
+                "{role:?} archive projects"
             );
         }
     }

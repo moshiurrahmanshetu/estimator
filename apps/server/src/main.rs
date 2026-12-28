@@ -6,9 +6,12 @@
 //!                               never taken as an argument).
 
 mod auth;
+mod clients;
+mod dashboard;
 mod db;
 mod error;
 mod org;
+mod projects;
 mod ratelimit;
 mod state;
 mod users;
@@ -124,6 +127,39 @@ async fn serve() -> AppResult<()> {
             "/api/org",
             get(org::get_organization).patch(org::update_organization),
         )
+        .route(
+            "/api/clients",
+            get(clients::list_clients).post(clients::create_client),
+        )
+        .route(
+            "/api/clients/{id}",
+            get(clients::get_client).patch(clients::update_client),
+        )
+        .route(
+            "/api/clients/{id}/archive",
+            axum::routing::post(clients::archive_client),
+        )
+        .route(
+            "/api/clients/{id}/restore",
+            axum::routing::post(clients::restore_client),
+        )
+        .route(
+            "/api/projects",
+            get(projects::list_projects).post(projects::create_project),
+        )
+        .route(
+            "/api/projects/{id}",
+            get(projects::get_project).patch(projects::update_project),
+        )
+        .route(
+            "/api/projects/{id}/archive",
+            axum::routing::post(projects::archive_project),
+        )
+        .route(
+            "/api/projects/{id}/restore",
+            axum::routing::post(projects::restore_project),
+        )
+        .route("/api/dashboard", get(dashboard::dashboard))
         .with_state(state);
 
     let addr = SocketAddr::new(
@@ -315,6 +351,39 @@ mod tests {
                 "/api/org",
                 get(org::get_organization).patch(org::update_organization),
             )
+            .route(
+                "/api/clients",
+                get(clients::list_clients).post(clients::create_client),
+            )
+            .route(
+                "/api/clients/{id}",
+                get(clients::get_client).patch(clients::update_client),
+            )
+            .route(
+                "/api/clients/{id}/archive",
+                axum::routing::post(clients::archive_client),
+            )
+            .route(
+                "/api/clients/{id}/restore",
+                axum::routing::post(clients::restore_client),
+            )
+            .route(
+                "/api/projects",
+                get(projects::list_projects).post(projects::create_project),
+            )
+            .route(
+                "/api/projects/{id}",
+                get(projects::get_project).patch(projects::update_project),
+            )
+            .route(
+                "/api/projects/{id}/archive",
+                axum::routing::post(projects::archive_project),
+            )
+            .route(
+                "/api/projects/{id}/restore",
+                axum::routing::post(projects::restore_project),
+            )
+            .route("/api/dashboard", get(dashboard::dashboard))
             .with_state(state)
     }
 
@@ -341,7 +410,7 @@ mod tests {
         assert_eq!(body["platform"], "web");
         assert_eq!(body["database_engine"], "mysql");
         assert_eq!(body["connection_state"], "connected");
-        assert_eq!(body["schema_version"], "2");
+        assert_eq!(body["schema_version"], "3");
         assert!(body["app_version"].is_string());
         assert!(body["core_version"].is_string());
     }
@@ -398,6 +467,7 @@ mod tests {
         cookie: Option<&str>,
         csrf: Option<&str>,
     ) -> (StatusCode, HeaderMap, Value) {
+        let label = format!("{method} {uri}");
         let mut builder = Request::builder().method(method).uri(uri);
         if body.is_some() {
             builder = builder.header(header::CONTENT_TYPE, "application/json");
@@ -422,7 +492,9 @@ mod tests {
         let value = if bytes.is_empty() {
             Value::Null
         } else {
-            serde_json::from_slice(&bytes).unwrap()
+            serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+                panic!("non-JSON response for {label} (status {status}): {e}")
+            })
         };
         (status, headers, value)
     }
@@ -1023,7 +1095,7 @@ mod tests {
                 .unwrap();
         assert_eq!(v, "1");
 
-        // Run the real migrator: only 0002 should apply.
+        // Run the real migrator: 0002 and 0003 apply.
         MIGRATOR.run(&pool).await.unwrap();
 
         let v: String =
@@ -1031,14 +1103,21 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(v, "2");
+        assert_eq!(v, "3");
         let marker: String =
             sqlx::query_scalar("SELECT meta_value FROM app_meta WHERE meta_key = 'marker'")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
         assert_eq!(marker, "keep-me");
-        for table in ["organizations", "users", "sessions", "audit_log"] {
+        for table in [
+            "organizations",
+            "users",
+            "sessions",
+            "audit_log",
+            "clients",
+            "projects",
+        ] {
             let n: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM information_schema.tables
                  WHERE table_schema = ? AND table_name = ?",
@@ -1063,4 +1142,902 @@ mod tests {
             .unwrap();
         admin.close().await;
     }
+
+    // ---------- Phase 3: clients / projects / dashboard ----------
+
+    /// Log in as a freshly created user with the given role; returns
+    /// (cookie, csrf) for authenticated requests.
+    async fn login_as(
+        app: &Router,
+        pool: &sqlx::mysql::MySqlPool,
+        org_id: &str,
+        tag: &str,
+        role: Role,
+        password: &str,
+    ) -> (String, String) {
+        let email = format!("{role:?}-{tag}@example.com").to_lowercase().replace('_', "-");
+        db::insert_user(
+            pool,
+            org_id,
+            &email,
+            &format!("{role:?} {tag}"),
+            &hash_password(password).unwrap(),
+            role,
+        )
+        .await
+        .unwrap();
+        let (status, headers, body) = login(app, &email, password).await;
+        assert_eq!(status, StatusCode::OK, "login as {role:?}: {body}");
+        let (token, csrf) = session_from_login(&headers, &body);
+        (format!("estimator_session={token}"), csrf)
+    }
+
+    fn client_payload(name: &str) -> Value {
+        json!({
+            "name": name,
+            "company": "Acme Ltd",
+            "phone": "+8801700000000",
+            "email": "contact@acme.example",
+            "address": "1 Road",
+            "notes": "note"
+        })
+    }
+
+    fn project_payload(code: &str, name: &str) -> Value {
+        json!({
+            "code": code,
+            "name": name,
+            "project_type": "residential",
+            "status": "planning",
+            "estimated_budget": "1500000.75",
+            "land_area": "1200.5",
+            "land_unit": "sq_m",
+            "construction_area": "5000",
+            "construction_unit": "sq_ft",
+            "start_date": "2026-01-01",
+            "expected_end_date": "2026-12-31"
+        })
+    }
+
+    #[tokio::test]
+    async fn clients_crud_validation_and_archive_restore() {
+        let pool = test_pool().await;
+        let tag = uniq();
+        let (_org, _admin, password) = make_org(&pool, &tag).await;
+        let app = auth_app(pool.clone(), 100);
+        let (status, headers, body) =
+            login(&app, &format!("admin-{tag}@example.com"), &password).await;
+        assert_eq!(status, StatusCode::OK);
+        let (token, csrf) = session_from_login(&headers, &body);
+        let cookie = format!("estimator_session={token}");
+
+        // Validation: missing name + bad email -> 422 with field errors.
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::POST,
+            "/api/clients",
+            Some(json!({"name":"  ","email":"not-an-email"})),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "body: {b}");
+        assert_eq!(b["error"], "validation_error");
+        let fields = b["fields"].as_array().unwrap();
+        assert!(fields.iter().any(|f| f["field"] == "name"));
+        assert!(fields.iter().any(|f| f["field"] == "email"));
+
+        // Create.
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::POST,
+            "/api/clients",
+            Some(client_payload(&format!("Client {tag}"))),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "body: {b}");
+        let client_id = b["id"].as_str().unwrap().to_owned();
+        assert_eq!(b["version"], 1);
+        assert_eq!(b["name"], format!("Client {tag}"));
+
+        // List + search.
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::GET,
+            "/api/clients?search=acme.example",
+            None,
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(b.as_array().unwrap().len(), 1);
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::GET,
+            "/api/clients?search=zzz-no-match",
+            None,
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(b.as_array().unwrap().len(), 0);
+
+        // Edit with correct version.
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::PATCH,
+            &format!("/api/clients/{client_id}"),
+            Some(json!({
+                "name": "Renamed Client",
+                "company": null, "phone": null, "email": null,
+                "address": null, "notes": null, "version": 1
+            })),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "body: {b}");
+        assert_eq!(b["name"], "Renamed Client");
+        assert_eq!(b["version"], 2);
+
+        // Stale edit -> 409.
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::PATCH,
+            &format!("/api/clients/{client_id}"),
+            Some(json!({"name":"Stale","version":1})),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT, "body: {b}");
+
+        // Archive hides from default list; restore brings it back.
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::POST,
+            &format!("/api/clients/{client_id}/archive"),
+            Some(json!({})),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(b["is_archived"], true);
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::GET,
+            "/api/clients",
+            None,
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(b.as_array().unwrap().len(), 0);
+        let (s, _h, _b) = raw_request(
+            &app,
+            Method::POST,
+            &format!("/api/clients/{client_id}/restore"),
+            Some(json!({})),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+
+        // Audit rows exist for create/edit/archive/restore.
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM audit_log WHERE action IN
+             ('client_created','client_updated','client_archived','client_restored')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(n >= 4, "expected >=4 client audit rows, got {n}");
+    }
+
+    #[tokio::test]
+    async fn projects_decimal_round_trip_filters_and_pagination() {
+        let pool = test_pool().await;
+        let tag = uniq();
+        let (_org, _admin, password) = make_org(&pool, &tag).await;
+        let app = auth_app(pool.clone(), 100);
+        let (status, headers, body) =
+            login(&app, &format!("admin-{tag}@example.com"), &password).await;
+        assert_eq!(status, StatusCode::OK);
+        let (token, csrf) = session_from_login(&headers, &body);
+        let cookie = format!("estimator_session={token}");
+
+        // Client for the project.
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::POST,
+            "/api/clients",
+            Some(client_payload(&format!("PC {tag}"))),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let client_id = b["id"].as_str().unwrap().to_owned();
+
+        // Create project with decimal strings.
+        let mut payload = project_payload(&format!("P-{tag}"), &format!("Proj {tag}"));
+        payload["client_id"] = json!(client_id);
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::POST,
+            "/api/projects",
+            Some(payload.clone()),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "body: {b}");
+        let project_id = b["id"].as_str().unwrap().to_owned();
+        // DECIMAL round-trip: "1500000.75" -> 150000075 minor units.
+        assert_eq!(b["estimated_budget"], 150000075);
+        assert_eq!(b["land_area"], 120050);
+        assert_eq!(b["land_unit"], "sq_m");
+        assert_eq!(b["construction_area"], 500000);
+        assert_eq!(b["construction_unit"], "sq_ft");
+        assert_eq!(b["client_name"], format!("PC {tag}"));
+
+        // Duplicate code in same org -> 409.
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::POST,
+            "/api/projects",
+            Some(payload),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT, "body: {b}");
+
+        // Validation: end before start -> 422 with field error.
+        let mut bad = project_payload(&format!("P2-{tag}"), "Bad");
+        bad["start_date"] = json!("2026-05-01");
+        bad["expected_end_date"] = json!("2026-04-01");
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::POST,
+            "/api/projects",
+            Some(bad),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "body: {b}");
+        assert!(b["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["field"] == "expected_end_date"));
+
+        // Filters: status + type + search.
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::GET,
+            "/api/projects?status=planning&project_type=residential&search=Proj",
+            None,
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(b["total"], 1);
+        assert_eq!(b["items"][0]["id"], project_id);
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::GET,
+            "/api/projects?status=completed",
+            None,
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(b["total"], 0);
+
+        // Pagination: page_size=1 over >=2 projects.
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::POST,
+            "/api/projects",
+            Some(project_payload(&format!("P3-{tag}"), &format!("Proj2 {tag}"))),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "body: {b}");
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::GET,
+            "/api/projects?page=1&page_size=1&sort=created_at&order=asc",
+            None,
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(b["total"], 2);
+        assert_eq!(b["items"].as_array().unwrap().len(), 1);
+        let first_id = b["items"][0]["id"].clone();
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::GET,
+            "/api/projects?page=2&page_size=1&sort=created_at&order=asc",
+            None,
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(b["items"].as_array().unwrap().len(), 1);
+        assert_ne!(b["items"][0]["id"], first_id);
+
+        // GET detail + archive/restore.
+        let (s, _h, b) =
+            raw_request(&app, Method::GET, &format!("/api/projects/{project_id}"), None, Some(&cookie), None)
+                .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(b["estimated_budget"], 150000075);
+        let (s, _h, _b) = raw_request(
+            &app,
+            Method::POST,
+            &format!("/api/projects/{project_id}/archive"),
+            Some(json!({})),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        // Archived projects excluded by default.
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::GET,
+            "/api/projects?include_archived=true",
+            None,
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(b["total"], 2);
+        let (s, _h, _b) = raw_request(
+            &app,
+            Method::POST,
+            &format!("/api/projects/{project_id}/restore"),
+            Some(json!({})),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+
+        // Audit rows for project lifecycle.
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM audit_log WHERE action IN
+             ('project_created','project_updated','project_archived','project_restored')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(n >= 3, "expected >=3 project audit rows, got {n}");
+    }
+
+    #[tokio::test]
+    async fn project_stale_edit_is_rejected() {
+        let pool = test_pool().await;
+        let tag = uniq();
+        let (_org, _admin, password) = make_org(&pool, &tag).await;
+        let app = auth_app(pool.clone(), 100);
+        let (status, headers, body) =
+            login(&app, &format!("admin-{tag}@example.com"), &password).await;
+        assert_eq!(status, StatusCode::OK);
+        let (token, csrf) = session_from_login(&headers, &body);
+        let cookie = format!("estimator_session={token}");
+
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::POST,
+            "/api/projects",
+            Some(project_payload(&format!("S-{tag}"), "Stale")),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "body: {b}");
+        let id = b["id"].as_str().unwrap().to_owned();
+        assert_eq!(b["version"], 1);
+
+        // First update succeeds -> version 2.
+        let mut upd = project_payload(&format!("S-{tag}"), "Stale v2");
+        upd["version"] = json!(1);
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::PATCH,
+            &format!("/api/projects/{id}"),
+            Some(upd),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "body: {b}");
+        assert_eq!(b["version"], 2);
+        assert_eq!(b["name"], "Stale v2");
+
+        // Replaying with the old version -> 409, data not overwritten.
+        let mut stale = project_payload(&format!("S-{tag}"), "Hacked");
+        stale["version"] = json!(1);
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::PATCH,
+            &format!("/api/projects/{id}"),
+            Some(stale),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT, "body: {b}");
+        let (s, _h, b) =
+            raw_request(&app, Method::GET, &format!("/api/projects/{id}"), None, Some(&cookie), None)
+                .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(b["name"], "Stale v2");
+        assert_eq!(b["version"], 2);
+    }
+
+    #[tokio::test]
+    async fn cross_org_isolation_for_clients_and_projects() {
+        let pool = test_pool().await;
+        let tag = uniq();
+        let (_org_a, _admin_a, pass_a) = make_org(&pool, &format!("{tag}-a")).await;
+        let (_org_b, _admin_b, pass_b) = make_org(&pool, &format!("{tag}-b")).await;
+        let app = auth_app(pool.clone(), 100);
+
+        // Admin A creates a client and a project.
+        let (status, headers, body) =
+            login(&app, &format!("admin-{tag}-a@example.com"), &pass_a).await;
+        assert_eq!(status, StatusCode::OK);
+        let (token_a, csrf_a) = session_from_login(&headers, &body);
+        let cookie_a = format!("estimator_session={token_a}");
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::POST,
+            "/api/clients",
+            Some(client_payload(&format!("A-client {tag}"))),
+            Some(&cookie_a),
+            Some(&csrf_a),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let client_a = b["id"].as_str().unwrap().to_owned();
+        let mut proj_a = project_payload(&format!("A-{tag}"), "A project");
+        proj_a["client_id"] = json!(client_a);
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::POST,
+            "/api/projects",
+            Some(proj_a),
+            Some(&cookie_a),
+            Some(&csrf_a),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "body: {b}");
+        let project_a = b["id"].as_str().unwrap().to_owned();
+
+        // Admin B cannot see or touch org A's rows by guessing ids.
+        let (status, headers, body) =
+            login(&app, &format!("admin-{tag}-b@example.com"), &pass_b).await;
+        assert_eq!(status, StatusCode::OK);
+        let (token_b, csrf_b) = session_from_login(&headers, &body);
+        let cookie_b = format!("estimator_session={token_b}");
+
+        for uri in [
+            format!("/api/clients/{client_a}"),
+            format!("/api/projects/{project_a}"),
+        ] {
+            let (s, _h, _b) =
+                raw_request(&app, Method::GET, &uri, None, Some(&cookie_b), None).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{uri}");
+        }
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::GET,
+            "/api/clients",
+            None,
+            Some(&cookie_b),
+            None,
+        )
+        .await;
+        assert!(b.as_array().unwrap().is_empty());
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::GET,
+            "/api/projects",
+            None,
+            Some(&cookie_b),
+            None,
+        )
+        .await;
+        assert_eq!(b["total"], 0);
+
+        // PATCH/DELETE-equivalent on org A's ids -> 404 as well.
+        let mut foreign_edit = project_payload("ZZZ", "foreign");
+        foreign_edit["version"] = json!(1);
+        let (s, _h, _b) = raw_request(
+            &app,
+            Method::PATCH,
+            &format!("/api/projects/{project_a}"),
+            Some(foreign_edit),
+            Some(&cookie_b),
+            Some(&csrf_b),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, _h, _b) = raw_request(
+            &app,
+            Method::POST,
+            &format!("/api/projects/{project_a}/archive"),
+            Some(json!({})),
+            Some(&cookie_b),
+            Some(&csrf_b),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+
+        // Org B cannot attach org A's client to its own project.
+        let mut proj_b = project_payload(&format!("B-{tag}"), "B project");
+        proj_b["client_id"] = json!(client_a);
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::POST,
+            "/api/projects",
+            Some(proj_b),
+            Some(&cookie_b),
+            Some(&csrf_b),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "body: {b}");
+        assert!(b["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["field"] == "client_id"));
+
+        // Same project code is allowed in a different org.
+        let mut proj_b2 = project_payload(&format!("A-{tag}"), "B copy");
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::POST,
+            "/api/projects",
+            Some(proj_b2.clone()),
+            Some(&cookie_b),
+            Some(&csrf_b),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "body: {b}");
+        proj_b2["code"] = json!(format!("B-{tag}"));
+    }
+
+    #[tokio::test]
+    async fn phase3_role_permissions_enforced_server_side() {
+        let pool = test_pool().await;
+        let tag = uniq();
+        let (_org, _admin, _pass) = make_org(&pool, &tag).await;
+        let org_id = _org.id.clone();
+        let app = auth_app(pool.clone(), 100);
+
+        // Admin creates one project to act on.
+        let (cookie_admin, csrf_admin) =
+            login_as(&app, &pool, &org_id, &format!("{tag}-admin"), Role::CompanyAdmin, "admin pass 123").await;
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::POST,
+            "/api/projects",
+            Some(project_payload(&format!("R-{tag}"), "Perm")),
+            Some(&cookie_admin),
+            Some(&csrf_admin),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "body: {b}");
+        let project_id = b["id"].as_str().unwrap().to_owned();
+
+        for (role, can_edit, can_archive) in [
+            (Role::CompanyAdmin, true, true),
+            (Role::ProjectManager, true, true),
+            (Role::Engineer, true, false),
+            (Role::Estimator, true, false),
+            (Role::Accountant, false, false),
+            (Role::Viewer, false, false),
+        ] {
+            let suffix = format!("{tag}-{}", role.as_str().replace('_', "-"));
+            let (cookie, csrf) =
+                login_as(&app, &pool, &org_id, &suffix, role, "role pass 1234").await;
+
+            // View is allowed for every role.
+            let (s, _h, _b) =
+                raw_request(&app, Method::GET, "/api/projects", None, Some(&cookie), None).await;
+            assert_eq!(s, StatusCode::OK, "{role:?} list projects");
+            let (s, _h, _b) = raw_request(
+                &app,
+                Method::GET,
+                "/api/dashboard",
+                None,
+                Some(&cookie),
+                None,
+            )
+            .await;
+            assert_eq!(s, StatusCode::OK, "{role:?} dashboard");
+
+            // Create client.
+            let (s, _h, _b) = raw_request(
+                &app,
+                Method::POST,
+                "/api/clients",
+                Some(client_payload("X")),
+                Some(&cookie),
+                Some(&csrf),
+            )
+            .await;
+            assert_eq!(
+                s,
+                if can_edit { StatusCode::OK } else { StatusCode::FORBIDDEN },
+                "{role:?} create client"
+            );
+
+            // Create project.
+            let (s, _h, _b) = raw_request(
+                &app,
+                Method::POST,
+                "/api/projects",
+                Some(project_payload(&format!("cr-{}", role.as_str()), "p")),
+                Some(&cookie),
+                Some(&csrf),
+            )
+            .await;
+            assert_eq!(
+                s,
+                if can_edit { StatusCode::OK } else { StatusCode::FORBIDDEN },
+                "{role:?} create project"
+            );
+
+            // Archive requires admin/PM.
+            let (s, _h, _b) = raw_request(
+                &app,
+                Method::POST,
+                &format!("/api/projects/{project_id}/archive"),
+                Some(json!({})),
+                Some(&cookie),
+                Some(&csrf),
+            )
+            .await;
+            let expected = if can_archive {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            assert_eq!(s, expected, "{role:?} archive project");
+
+            // Edit (PATCH) requires edit permission.
+            let mut edit_payload = project_payload(&format!("E{tag}"), "perm-edit");
+            edit_payload["version"] = json!(1);
+            let (s, _h, _b) = raw_request(
+                &app,
+                Method::PATCH,
+                &format!("/api/projects/{project_id}"),
+                Some(edit_payload),
+                Some(&cookie),
+                Some(&csrf),
+            )
+            .await;
+            // After archive by admin/PM the version changed; only assert the
+            // permission gate, so use a fresh project version-agnostic check:
+            // forbidden roles must get 403 regardless.
+            if can_edit {
+                assert!(
+                    s == StatusCode::OK || s == StatusCode::CONFLICT || s == StatusCode::UNPROCESSABLE_ENTITY,
+                    "{role:?} edit project unexpected {s}"
+                );
+            } else {
+                assert_eq!(s, StatusCode::FORBIDDEN, "{role:?} edit project");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn dashboard_aggregates_are_correct() {
+        let pool = test_pool().await;
+        let tag = uniq();
+        let (_org, _admin, password) = make_org(&pool, &tag).await;
+        let app = auth_app(pool.clone(), 100);
+        let (status, headers, body) =
+            login(&app, &format!("admin-{tag}@example.com"), &password).await;
+        assert_eq!(status, StatusCode::OK);
+        let (token, csrf) = session_from_login(&headers, &body);
+        let cookie = format!("estimator_session={token}");
+
+        // Two active-ish projects + one completed + one archived.
+        for (i, status_v) in ["ongoing", "planning", "completed"].iter().enumerate() {
+            let mut p = project_payload(&format!("D{tag}{i}"), &format!("D{i}"));
+            p["status"] = json!(status_v);
+            p["estimated_budget"] = json!(format!("1000.{}", i));
+            let (s, _h, b) = raw_request(
+                &app,
+                Method::POST,
+                "/api/projects",
+                Some(p),
+                Some(&cookie),
+                Some(&csrf),
+            )
+            .await;
+            assert_eq!(s, StatusCode::OK, "body: {b}");
+            if i == 2 {
+                let id = b["id"].as_str().unwrap().to_owned();
+                let (s, _h, _b) = raw_request(
+                    &app,
+                    Method::POST,
+                    &format!("/api/projects/{id}/archive"),
+                    Some(json!({})),
+                    Some(&cookie),
+                    Some(&csrf),
+                )
+                .await;
+                assert_eq!(s, StatusCode::OK);
+            }
+        }
+
+        let (s, _h, b) =
+            raw_request(&app, Method::GET, "/api/dashboard", None, Some(&cookie), None).await;
+        assert_eq!(s, StatusCode::OK, "body: {b}");
+        // archived project excluded entirely
+        assert_eq!(b["total_projects"], 2);
+        assert_eq!(b["active_projects"], 2);
+        assert_eq!(b["completed_projects"], 0);
+        // budgets: 1000.0 + 1000.1 = 200010 minor (archived excluded)
+        assert_eq!(b["total_budget"], 200010);
+        assert_eq!(b["currency_code"], "BDT");
+        assert_eq!(b["recent_projects"].as_array().unwrap().len(), 2);
+    }
+
+    /// Phase 2 -> Phase 3 upgrade: org/user data created at schema v2 must
+    /// survive the 0003 migration; currency defaults to BDT.
+    #[tokio::test]
+    async fn migration_0002_to_0003_upgrade_preserves_data() {
+        let root_password =
+            std::env::var("MYSQL_ROOT_PASSWORD").unwrap_or_else(|_| "rootpassword".to_owned());
+        let port = std::env::var("MYSQL_PORT").unwrap_or_else(|_| "3307".to_owned());
+        let admin_url = format!("mysql://root:{root_password}@127.0.0.1:{port}/mysql");
+        let scratch = "estimator_upgrade_0003";
+
+        let admin = MySqlPoolOptions::new()
+            .max_connections(1)
+            .connect(&admin_url)
+            .await
+            .expect("root connection for scratch db");
+        sqlx::query(&format!("DROP DATABASE IF EXISTS {scratch}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query(&format!("CREATE DATABASE {scratch}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
+
+        let url = format!("mysql://root:{root_password}@127.0.0.1:{port}/{scratch}");
+        let pool = MySqlPoolOptions::new()
+            .max_connections(2)
+            .connect(&url)
+            .await
+            .unwrap();
+
+        // Apply migrations v1 and v2 manually (the Phase-2 state).
+        for version in [1i64, 2] {
+            let mig = MIGRATOR.iter().find(|m| m.version == version).unwrap().clone();
+            for stmt in mig.sql.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                sqlx::query(stmt).execute(&pool).await.unwrap();
+            }
+            sqlx::query(
+                "CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+                    version BIGINT PRIMARY KEY,
+                    description TEXT NOT NULL,
+                    installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    success BOOLEAN NOT NULL,
+                    checksum BLOB NOT NULL,
+                    execution_time BIGINT NOT NULL
+                )",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+                 VALUES (?, ?, TRUE, ?, 0)",
+            )
+            .bind(version)
+            .bind(mig.description.as_ref())
+            .bind(mig.checksum.as_ref())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        // Phase-2-shaped data.
+        let org_id = estimator_core::new_id();
+        let now = estimator_core::now_unix();
+        sqlx::query(
+            "INSERT INTO organizations (id, name, created_at, updated_at) VALUES (?, 'Old Org', ?, ?)",
+        )
+        .bind(&org_id)
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, organization_id, email, display_name, password_hash, role, is_active, created_at, updated_at)
+             VALUES (?, ?, 'old@example.com', 'Old Admin', 'x', 'company_admin', 1, ?, ?)",
+        )
+        .bind(estimator_core::new_id())
+        .bind(&org_id)
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Upgrade: only 0003 applies.
+        MIGRATOR.run(&pool).await.unwrap();
+
+        let v: String =
+            sqlx::query_scalar("SELECT meta_value FROM app_meta WHERE meta_key = 'schema_version'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(v, "3");
+        // Existing org kept; currency defaulted.
+        let (name, currency): (String, String) = sqlx::query_as(
+            "SELECT name, currency_code FROM organizations WHERE id = ?",
+        )
+        .bind(&org_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(name, "Old Org");
+        assert_eq!(currency, "BDT");
+        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(users, 1);
+        for table in ["clients", "projects"] {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM information_schema.tables
+                 WHERE table_schema = ? AND table_name = ?",
+            )
+            .bind(scratch)
+            .bind(table)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(n, 1, "missing table {table}");
+        }
+
+        pool.close().await;
+        let admin = MySqlPoolOptions::new()
+            .max_connections(1)
+            .connect(&admin_url)
+            .await
+            .unwrap();
+        sqlx::query(&format!("DROP DATABASE IF EXISTS {scratch}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
+    }
+
 }
