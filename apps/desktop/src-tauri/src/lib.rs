@@ -90,10 +90,30 @@ pub async fn load_status(state: &AppState) -> Result<SystemStatus, String> {
 
 pub mod commands;
 pub mod db;
+pub mod startup;
 
 /// Build the Tauri application.
 pub fn run() {
+    // Startup must never fail silently: log to startup.log, show a native
+    // error dialog on failure, and clear stale WebView2 locks first.
+    startup::install_panic_hook();
+    let killed = startup::cleanup_orphaned_webview_processes();
+    if killed > 0 {
+        startup::log_startup(&format!(
+            "terminated {killed} orphaned WebView2 process(es) from a previous run"
+        ));
+    }
+
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // A second launch focuses the existing window instead of
+            // panicking inside WebView2 setup.
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .setup(|app| {
             let app_data_dir = app
                 .path()
@@ -102,12 +122,31 @@ pub fn run() {
             std::fs::create_dir_all(&app_data_dir)?;
             let db_path = database_path(&app_data_dir);
 
-            let pool = tauri::async_runtime::block_on(open_database(&db_path))?;
+            let pool = match tauri::async_runtime::block_on(open_database(&db_path)) {
+                Ok(pool) => pool,
+                Err(e) => startup::fatal_startup_error("The local database could not be opened", e),
+            };
             app.manage(AppState {
                 pool,
                 app_version: env!("CARGO_PKG_VERSION").to_owned(),
                 session: Mutex::new(None),
             });
+
+            // The main window is created here (not via tauri.conf.json) so a
+            // WebView2 failure becomes a handled error instead of a panic.
+            if let Err(e) = tauri::WebviewWindowBuilder::new(
+                app,
+                "main",
+                tauri::WebviewUrl::App("index.html".into()),
+            )
+            .title("Estimator")
+            .inner_size(1280.0, 800.0)
+            .resizable(true)
+            .build()
+            {
+                startup::fatal_startup_error("The application window could not be created", e);
+            }
+
             tracing::info!(path = %db_path.display(), "database ready");
             Ok(())
         })
@@ -127,8 +166,7 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {
-            eprintln!("error while running tauri application: {e}");
-            std::process::exit(1);
+            startup::fatal_startup_error("The application failed to start", e);
         });
 }
 

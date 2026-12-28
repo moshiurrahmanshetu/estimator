@@ -27,6 +27,27 @@ Phase 2 design notes:
   organization row; password reset rotates the key.
 - Timestamps are unix-epoch INTEGERs (UTC) in both dialects.
 
+## Phase 2 fix additions (desktop startup resilience)
+
+| Component | Version | Why |
+|---|---|---|
+| tauri-plugin-single-instance | 2.5.5 | A second launch focuses the existing window instead of racing WebView2 user-data creation (which panicked with `ERROR_BUSY`/`0x800700AA`) |
+| sysinfo | 0.40.5 | Enumerate processes to terminate orphaned `msedgewebview2.exe` children that keep the WebView2 user-data folder locked after a killed/crashed run |
+| rfd | 0.18.0 | Native error dialog shown on startup failure (release build has no console) |
+| rand_core (`getrandom` feature) | 0.6.x | Explicit feature so `OsRng` is available regardless of which workspace member is built |
+
+Phase 2 fix design notes:
+
+- The desktop main window is created in the Tauri `setup` hook (the
+  `windows` array in `tauri.conf.json` is empty) so WebView2 creation
+  failures are handled errors, not panics.
+- Startup failures are never silent: `startup::install_panic_hook`,
+  `fatal_startup_error`, and the `.run()` error path all append to
+  `startup.log` in the app-data dir and show a native dialog.
+- `cleanup_orphaned_webview_processes` only runs when no
+  `estimator-desktop.exe` process exists, and only kills WebView2 processes
+  whose command line references this app's `EBWebView` folder.
+
 ### Phase 1 components
 
 ## Backend / workspace
