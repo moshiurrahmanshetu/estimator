@@ -53,12 +53,10 @@ pub async fn update_organization(
             }
             code
         }
-        None => {
-            db::get_organization(&state.pool, auth.organization_id())
-                .await?
-                .map(|o| o.currency_code)
-                .unwrap_or_else(|| "BDT".to_owned())
-        }
+        None => db::get_organization(&state.pool, auth.organization_id())
+            .await?
+            .map(|o| o.currency_code)
+            .unwrap_or_else(|| "BDT".to_owned()),
     };
 
     db::update_organization(

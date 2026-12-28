@@ -33,7 +33,11 @@ pub async fn list_projects(
         _ => true,
     };
 
-    let search = req.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let search = req
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let (items, total) = db::list_projects(
         &state.pool,
         auth.organization_id(),
@@ -80,7 +84,9 @@ pub async fn create_project(
     let values = parse_project_input(&req.input).map_err(ApiError::validation)?;
     check_client_in_org(&state, &auth, values.client_id.as_deref()).await?;
     if db::project_code_taken(&state.pool, auth.organization_id(), &values.code, None).await? {
-        return Err(ApiError::conflict("a project with this code already exists"));
+        return Err(ApiError::conflict(
+            "a project with this code already exists",
+        ));
     }
     let project = db::insert_project(&state.pool, auth.organization_id(), &values).await?;
     audit_entity(
@@ -121,7 +127,9 @@ pub async fn update_project(
     )
     .await?
     {
-        return Err(ApiError::conflict("a project with this code already exists"));
+        return Err(ApiError::conflict(
+            "a project with this code already exists",
+        ));
     }
     let updated = db::update_project(
         &state.pool,
@@ -163,7 +171,15 @@ pub async fn restore_project(
     client_ip: ClientIp,
     Path(project_id): Path<String>,
 ) -> HandlerResult<Project> {
-    set_archived(auth, state, client_ip, project_id, false, "project_restored").await
+    set_archived(
+        auth,
+        state,
+        client_ip,
+        project_id,
+        false,
+        "project_restored",
+    )
+    .await
 }
 
 async fn set_archived(

@@ -57,11 +57,7 @@ impl Role {
     pub fn can(self, permission: Permission) -> bool {
         use Permission::*;
         match permission {
-            ViewApp
-            | ChangeOwnPassword
-            | ViewClients
-            | ViewProjects
-            | ViewDashboard => true,
+            ViewApp | ChangeOwnPassword | ViewClients | ViewProjects | ViewDashboard => true,
             EditClients | EditProjects => matches!(
                 self,
                 Role::CompanyAdmin | Role::ProjectManager | Role::Engineer | Role::Estimator

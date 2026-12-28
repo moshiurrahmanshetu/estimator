@@ -97,5 +97,9 @@ Phase 2 fix design notes:
 - No ORM — sqlx query API only.
 - No UI component library — hand-rolled CSS with light/dark custom properties
   (keeps the offline bundle small and dependency-free).
-- No projects, calculations, email, subscriptions, licensing or sync — later phases.
+- No calculations, email, subscriptions, licensing or sync — later phases.
+- Phase 3: money/area stored as scaled integers (hundredths) end-to-end —
+  MySQL `DECIMAL(18,2)`, SQLite `INTEGER` — parsed/validated once in
+  `crates/core` (`parse_scaled_decimal`); the API exposes minor units as
+  integers so no float ever crosses the boundary.
 - No CDN/remote assets anywhere; CSP is set in `tauri.conf.json`.

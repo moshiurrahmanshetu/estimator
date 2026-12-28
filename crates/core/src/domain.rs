@@ -36,9 +36,8 @@ pub fn parse_scaled_decimal(input: &str) -> Result<i64, String> {
     if parts.next().is_some()
         || int_part.is_empty()
         || !int_part.bytes().all(|b| b.is_ascii_digit())
-        || frac_part.is_some_and(|f| {
-            f.is_empty() || f.len() > 2 || !f.bytes().all(|b| b.is_ascii_digit())
-        })
+        || frac_part
+            .is_some_and(|f| f.is_empty() || f.len() > 2 || !f.bytes().all(|b| b.is_ascii_digit()))
     {
         return Err("expected a number with at most 2 decimal places".to_owned());
     }
@@ -53,7 +52,11 @@ pub fn parse_scaled_decimal(input: &str) -> Result<i64, String> {
             .parse::<i64>()
             .map_err(|_| "expected a number with at most 2 decimal places".to_owned())?;
         minor = minor
-            .checked_add(if frac.len() == 1 { frac_val * 10 } else { frac_val })
+            .checked_add(if frac.len() == 1 {
+                frac_val * 10
+            } else {
+                frac_val
+            })
             .ok_or_else(|| "number is too large".to_owned())?;
     }
     if negative {
@@ -78,9 +81,11 @@ pub fn is_valid_iso_date(value: &str) -> bool {
     if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
         return false;
     }
-    if !b.iter().enumerate().all(|(i, c)| {
-        i == 4 || i == 7 || c.is_ascii_digit()
-    }) {
+    if !b
+        .iter()
+        .enumerate()
+        .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+    {
         return false;
     }
     let Ok(year) = value[0..4].parse::<i64>() else {
@@ -131,15 +136,13 @@ fn clean(value: &Option<String>) -> Option<String> {
     clean_optional(value.clone())
 }
 
-fn check_len(
-    errors: &mut Vec<FieldError>,
-    field: &str,
-    value: &Option<String>,
-    max: usize,
-) {
+fn check_len(errors: &mut Vec<FieldError>, field: &str, value: &Option<String>, max: usize) {
     if let Some(v) = value {
         if v.chars().count() > max {
-            errors.push(field_error(field, format!("must be at most {max} characters")));
+            errors.push(field_error(
+                field,
+                format!("must be at most {max} characters"),
+            ));
         }
     }
 }
@@ -471,11 +474,17 @@ fn parse_area(
             }
         },
         (Some(_), None) => {
-            errors.push(field_error(unit_field, "unit is required when an area is set"));
+            errors.push(field_error(
+                unit_field,
+                "unit is required when an area is set",
+            ));
             None
         }
         (None, Some(_)) => {
-            errors.push(field_error(area_field, "area is required when a unit is set"));
+            errors.push(field_error(
+                area_field,
+                "area is required when a unit is set",
+            ));
             None
         }
         (None, None) => None,
@@ -692,10 +701,10 @@ mod tests {
         assert_eq!(parse_scaled_decimal("1").unwrap(), 100);
         assert_eq!(parse_scaled_decimal("1234.5").unwrap(), 123450);
         assert_eq!(parse_scaled_decimal("1234.56").unwrap(), 123456);
-        assert_eq!(parse_scaled_decimal(".5").is_err(), true);
-        assert_eq!(parse_scaled_decimal("1.234").is_err(), true);
-        assert_eq!(parse_scaled_decimal("abc").is_err(), true);
-        assert_eq!(parse_scaled_decimal("").is_err(), true);
+        assert!(parse_scaled_decimal(".5").is_err());
+        assert!(parse_scaled_decimal("1.234").is_err());
+        assert!(parse_scaled_decimal("abc").is_err());
+        assert!(parse_scaled_decimal("").is_err());
         assert_eq!(parse_scaled_decimal("-2.5").unwrap(), -250);
         assert_eq!(format_scaled_decimal(123456), "1234.56");
         assert_eq!(format_scaled_decimal(-250), "-2.50");

@@ -514,8 +514,8 @@ fn user_from_row(r: &sqlx::mysql::MySqlRow) -> User {
 // ---------- clients (Phase 3) ----------
 
 use estimator_core::{
-    format_scaled_decimal, parse_scaled_decimal, AreaUnit, Client, ClientValues,
-    DashboardSummary, Project, ProjectStatus, ProjectType, ProjectValues,
+    format_scaled_decimal, parse_scaled_decimal, AreaUnit, Client, ClientValues, DashboardSummary,
+    Project, ProjectStatus, ProjectType, ProjectValues,
 };
 
 const CLIENT_COLUMNS: &str =
@@ -771,21 +771,19 @@ pub async fn list_projects(
            AND (? IS NULL OR p.project_type = ?)
            AND (? IS NULL OR p.code LIKE ? OR p.name LIKE ? OR p.location LIKE ?)";
 
-    let total: i64 = sqlx::query_scalar(&format!(
-        "SELECT COUNT(*) {PROJECT_FROM} {where_clause}"
-    ))
-    .bind(organization_id)
-    .bind(include_archived as i64)
-    .bind(&status_str)
-    .bind(&status_str)
-    .bind(&type_str)
-    .bind(&type_str)
-    .bind(search)
-    .bind(&like)
-    .bind(&like)
-    .bind(&like)
-    .fetch_one(pool)
-    .await?;
+    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {PROJECT_FROM} {where_clause}"))
+        .bind(organization_id)
+        .bind(include_archived as i64)
+        .bind(&status_str)
+        .bind(&status_str)
+        .bind(&type_str)
+        .bind(&type_str)
+        .bind(search)
+        .bind(&like)
+        .bind(&like)
+        .bind(&like)
+        .fetch_one(pool)
+        .await?;
 
     let rows = sqlx::query(&format!(
         "SELECT {PROJECT_COLUMNS} {PROJECT_FROM} {where_clause}
@@ -832,27 +830,26 @@ pub async fn project_code_taken(
     code: &str,
     exclude_id: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
-    let count: i64 = match exclude_id {
-        Some(ex) => {
-            sqlx::query_scalar(
+    let count: i64 =
+        match exclude_id {
+            Some(ex) => sqlx::query_scalar(
                 "SELECT COUNT(*) FROM projects WHERE organization_id = ? AND code = ? AND id <> ?",
             )
             .bind(organization_id)
             .bind(code)
             .bind(ex)
             .fetch_one(pool)
-            .await?
-        }
-        None => {
-            sqlx::query_scalar(
-                "SELECT COUNT(*) FROM projects WHERE organization_id = ? AND code = ?",
-            )
-            .bind(organization_id)
-            .bind(code)
-            .fetch_one(pool)
-            .await?
-        }
-    };
+            .await?,
+            None => {
+                sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM projects WHERE organization_id = ? AND code = ?",
+                )
+                .bind(organization_id)
+                .bind(code)
+                .fetch_one(pool)
+                .await?
+            }
+        };
     Ok(count > 0)
 }
 

@@ -524,9 +524,7 @@ async fn update_organization_inner(
         Some(code) => {
             let code = code.trim().to_uppercase();
             if !estimator_core::validation::is_valid_currency_code(&code) {
-                return Err(err(
-                    "currency must be a 3-letter ISO 4217 code (e.g. BDT)",
-                ));
+                return Err(err("currency must be a 3-letter ISO 4217 code (e.g. BDT)"));
             }
             code
         }
@@ -777,9 +775,7 @@ async fn update_client_inner(
     )
     .await
     .map_err(db_err)?
-    .ok_or_else(|| {
-        cerr("this client was changed by someone else; reload and try again")
-    })?;
+    .ok_or_else(|| cerr("this client was changed by someone else; reload and try again"))?;
     audit3(
         state,
         &session.user.organization_id,
@@ -882,12 +878,10 @@ async fn check_project_client(
             .await
             .map_err(db_err)?
         {
-            return Err(CommandError::validation(vec![
-                estimator_core::FieldError {
-                    field: "client_id".to_owned(),
-                    message: "client does not belong to this organization".to_owned(),
-                },
-            ]));
+            return Err(CommandError::validation(vec![estimator_core::FieldError {
+                field: "client_id".to_owned(),
+                message: "client does not belong to this organization".to_owned(),
+            }]));
         }
     }
     Ok(())
@@ -900,10 +894,20 @@ async fn create_project_inner(
     let session = require_session3(state)?;
     require_perm3(&session, Permission::EditProjects)?;
     let values = parse_project_input(&req.input).map_err(CommandError::validation)?;
-    check_project_client(state, &session.user.organization_id, values.client_id.as_deref()).await?;
-    if db::project_code_taken(&state.pool, &session.user.organization_id, &values.code, None)
-        .await
-        .map_err(db_err)?
+    check_project_client(
+        state,
+        &session.user.organization_id,
+        values.client_id.as_deref(),
+    )
+    .await?;
+    if db::project_code_taken(
+        &state.pool,
+        &session.user.organization_id,
+        &values.code,
+        None,
+    )
+    .await
+    .map_err(db_err)?
     {
         return Err(cerr("a project with this code already exists"));
     }
@@ -930,7 +934,12 @@ async fn update_project_inner(
     let session = require_session3(state)?;
     require_perm3(&session, Permission::EditProjects)?;
     let values = parse_project_input(&req.input).map_err(CommandError::validation)?;
-    check_project_client(state, &session.user.organization_id, values.client_id.as_deref()).await?;
+    check_project_client(
+        state,
+        &session.user.organization_id,
+        values.client_id.as_deref(),
+    )
+    .await?;
     if db::get_project(&state.pool, &session.user.organization_id, &project_id)
         .await
         .map_err(db_err)?
@@ -1020,7 +1029,10 @@ pub async fn list_clients(
 }
 
 #[tauri::command]
-pub async fn get_client(state: State<'_, AppState>, client_id: String) -> Result<Client, CommandError> {
+pub async fn get_client(
+    state: State<'_, AppState>,
+    client_id: String,
+) -> Result<Client, CommandError> {
     get_client_inner(state.inner(), client_id).await
 }
 
@@ -1398,9 +1410,7 @@ mod tests {
 
     // ---------- Phase 3: clients / projects / dashboard ----------
 
-    use estimator_core::{
-        AreaUnit, ClientInput, ProjectInput, ProjectStatus, ProjectType,
-    };
+    use estimator_core::{AreaUnit, ClientInput, ProjectInput, ProjectStatus, ProjectType};
 
     fn client_input(name: &str) -> ClientInput {
         ClientInput {
@@ -1509,9 +1519,14 @@ mod tests {
         let client_id = client.id.clone();
         let mut input = project_input("BLD-01");
         input.client_id = Some(client_id.clone());
-        let project = create_project_inner(&state, CreateProjectRequest { input: input.clone() })
-            .await
-            .unwrap();
+        let project = create_project_inner(
+            &state,
+            CreateProjectRequest {
+                input: input.clone(),
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(project.estimated_budget, Some(150075));
         assert_eq!(project.land_area, Some(120050));
         assert_eq!(project.construction_area, Some(500000));
@@ -1639,33 +1654,34 @@ mod tests {
         .await
         .unwrap();
         logout_inner(&state).await.unwrap();
-        login_inner(&state, login_req("viewer3@example.com", "viewer password 1"))
-            .await
-            .unwrap();
+        login_inner(
+            &state,
+            login_req("viewer3@example.com", "viewer password 1"),
+        )
+        .await
+        .unwrap();
 
         assert!(list_clients_inner(&state, None, None).await.is_ok());
-        assert!(list_projects_inner(&state, ListProjectsRequest::default()).await.is_ok());
+        assert!(list_projects_inner(&state, ListProjectsRequest::default())
+            .await
+            .is_ok());
         assert!(dashboard_inner(&state).await.is_ok());
-        assert!(
-            create_client_inner(
-                &state,
-                CreateClientRequest {
-                    input: client_input("Nope")
-                }
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            create_project_inner(
-                &state,
-                CreateProjectRequest {
-                    input: project_input("V-1")
-                }
-            )
-            .await
-            .is_err()
-        );
+        assert!(create_client_inner(
+            &state,
+            CreateClientRequest {
+                input: client_input("Nope")
+            }
+        )
+        .await
+        .is_err());
+        assert!(create_project_inner(
+            &state,
+            CreateProjectRequest {
+                input: project_input("V-1")
+            }
+        )
+        .await
+        .is_err());
 
         // Engineer: can create and edit, cannot archive.
         logout_inner(&state).await.unwrap();
@@ -1716,5 +1732,4 @@ mod tests {
             "engineer must not archive"
         );
     }
-
 }

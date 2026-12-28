@@ -10,13 +10,6 @@ pub mod permissions;
 pub mod security;
 pub mod types;
 
-pub use permissions::{Permission, Role};
-pub use security::{
-    generate_csrf_token, generate_recovery_key, generate_session_token, hash_password,
-    hash_recovery_key, hash_session_token, new_id, normalize_recovery_key, now_unix,
-    verify_password,
-};
-pub use types::validation::{clean_optional, is_valid_email, normalize_email, validate_password};
 pub use domain::{
     format_scaled_decimal, is_valid_iso_date, parse_client_input, parse_project_input,
     parse_scaled_decimal, AreaUnit, Client, ClientInput, ClientValues, CommandError,
@@ -24,6 +17,13 @@ pub use domain::{
     Project, ProjectInput, ProjectListResponse, ProjectStatus, ProjectType, ProjectValues,
     UpdateClientRequest, UpdateProjectRequest, DECIMAL_SCALE,
 };
+pub use permissions::{Permission, Role};
+pub use security::{
+    generate_csrf_token, generate_recovery_key, generate_session_token, hash_password,
+    hash_recovery_key, hash_session_token, new_id, normalize_recovery_key, now_unix,
+    verify_password,
+};
+pub use types::validation::{clean_optional, is_valid_email, normalize_email, validate_password};
 pub use types::{
     validation, ApiError, AuthStateResponse, ChangePasswordRequest, CreateUserRequest,
     LoginRequest, Organization, RecoveryResetRequest, RecoveryResetResult, SessionInfo,

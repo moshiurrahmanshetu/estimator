@@ -63,9 +63,10 @@ pub async fn organization_exists(pool: &SqlitePool) -> Result<bool, sqlx::Error>
 pub async fn get_first_organization(
     pool: &SqlitePool,
 ) -> Result<Option<Organization>, sqlx::Error> {
-    let row = sqlx::query("SELECT id, name, address, phone, currency_code FROM organizations LIMIT 1")
-        .fetch_optional(pool)
-        .await?;
+    let row =
+        sqlx::query("SELECT id, name, address, phone, currency_code FROM organizations LIMIT 1")
+            .fetch_optional(pool)
+            .await?;
     Ok(row.map(|r| Organization {
         id: r.get::<String, _>("id"),
         name: r.get::<String, _>("name"),
@@ -144,10 +145,12 @@ pub async fn get_organization(
     pool: &SqlitePool,
     organization_id: &str,
 ) -> Result<Option<Organization>, sqlx::Error> {
-    let row = sqlx::query("SELECT id, name, address, phone, currency_code FROM organizations WHERE id = ?")
-        .bind(organization_id)
-        .fetch_optional(pool)
-        .await?;
+    let row = sqlx::query(
+        "SELECT id, name, address, phone, currency_code FROM organizations WHERE id = ?",
+    )
+    .bind(organization_id)
+    .fetch_optional(pool)
+    .await?;
     Ok(row.map(|r| Organization {
         id: r.get::<String, _>("id"),
         name: r.get::<String, _>("name"),
@@ -420,7 +423,7 @@ pub async fn list_clients(
     search: Option<&str>,
     include_archived: bool,
 ) -> Result<Vec<Client>, sqlx::Error> {
-    let like = search.map(|s| format!("%{}%", s.replace('%', "").replace('_', "")));
+    let like = search.map(|s| format!("%{}%", s.replace(['%', '_'], "")));
     let rows = sqlx::query(&format!(
         "SELECT {CLIENT_COLS} FROM clients
          WHERE organization_id = ?
@@ -619,7 +622,7 @@ pub async fn list_projects(
     page: i64,
     page_size: i64,
 ) -> Result<(Vec<Project>, i64), sqlx::Error> {
-    let like = search.map(|s| format!("%{}%", s.replace('%', "").replace('_', "")));
+    let like = search.map(|s| format!("%{}%", s.replace(['%', '_'], "")));
     let status_str = status.map(|s| s.as_str().to_owned());
     let type_str = project_type.map(|t| t.as_str().to_owned());
     let offset = (page.max(1) - 1) * page_size;
@@ -631,21 +634,19 @@ pub async fn list_projects(
            AND (? IS NULL OR p.project_type = ?)
            AND (? IS NULL OR p.code LIKE ? OR p.name LIKE ? OR p.location LIKE ?)";
 
-    let total: i64 = sqlx::query_scalar(&format!(
-        "SELECT COUNT(*) {PROJECT_FROM} {where_clause}"
-    ))
-    .bind(organization_id)
-    .bind(include_archived as i64)
-    .bind(&status_str)
-    .bind(&status_str)
-    .bind(&type_str)
-    .bind(&type_str)
-    .bind(search)
-    .bind(&like)
-    .bind(&like)
-    .bind(&like)
-    .fetch_one(pool)
-    .await?;
+    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {PROJECT_FROM} {where_clause}"))
+        .bind(organization_id)
+        .bind(include_archived as i64)
+        .bind(&status_str)
+        .bind(&status_str)
+        .bind(&type_str)
+        .bind(&type_str)
+        .bind(search)
+        .bind(&like)
+        .bind(&like)
+        .bind(&like)
+        .fetch_one(pool)
+        .await?;
 
     let rows = sqlx::query(&format!(
         "SELECT {PROJECT_COLS} {PROJECT_FROM} {where_clause}
@@ -691,27 +692,26 @@ pub async fn project_code_taken(
     code: &str,
     exclude_id: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
-    let count: i64 = match exclude_id {
-        Some(ex) => {
-            sqlx::query_scalar(
+    let count: i64 =
+        match exclude_id {
+            Some(ex) => sqlx::query_scalar(
                 "SELECT COUNT(*) FROM projects WHERE organization_id = ? AND code = ? AND id <> ?",
             )
             .bind(organization_id)
             .bind(code)
             .bind(ex)
             .fetch_one(pool)
-            .await?
-        }
-        None => {
-            sqlx::query_scalar(
-                "SELECT COUNT(*) FROM projects WHERE organization_id = ? AND code = ?",
-            )
-            .bind(organization_id)
-            .bind(code)
-            .fetch_one(pool)
-            .await?
-        }
-    };
+            .await?,
+            None => {
+                sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM projects WHERE organization_id = ? AND code = ?",
+                )
+                .bind(organization_id)
+                .bind(code)
+                .fetch_one(pool)
+                .await?
+            }
+        };
     Ok(count > 0)
 }
 

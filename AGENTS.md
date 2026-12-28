@@ -76,6 +76,12 @@ Never weaken or delete a test to make it pass.
   server-side sessions + CSRF on web; in-memory session + recovery key on
   desktop; permission rules in `crates/core` enforced server- and
   command-side; `organization_id` always comes from the session.
+- Phase 3 (done): clients, projects, dashboard — money/area are scaled
+  integers (hundredths, `DECIMAL_SCALE`), never floats; MySQL DECIMAL(18,2),
+  SQLite INTEGER; org `currency_code` (ISO 4217, default BDT); optimistic
+  `version` column rejects stale edits with 409; project `code` unique per
+  org; archive/restore only, no hard delete; per-field validation errors
+  (`ApiError.fields` / `CommandError.fields`) shown next to inputs.
 - Commit lockfiles (`Cargo.lock`, `package-lock.json`).
 - Use current stable releases only — no alpha/beta/RC. Record versions in
   `docs/DECISIONS.md`.

@@ -492,9 +492,8 @@ mod tests {
         let value = if bytes.is_empty() {
             Value::Null
         } else {
-            serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                panic!("non-JSON response for {label} (status {status}): {e}")
-            })
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|e| panic!("non-JSON response for {label} (status {status}): {e}"))
         };
         (status, headers, value)
     }
@@ -1155,7 +1154,9 @@ mod tests {
         role: Role,
         password: &str,
     ) -> (String, String) {
-        let email = format!("{role:?}-{tag}@example.com").to_lowercase().replace('_', "-");
+        let email = format!("{role:?}-{tag}@example.com")
+            .to_lowercase()
+            .replace('_', "-");
         db::insert_user(
             pool,
             org_id,
@@ -1254,7 +1255,7 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(b.as_array().unwrap().len(), 1);
-        let (s, _h, b) = raw_request(
+        let (_s, _h, b) = raw_request(
             &app,
             Method::GET,
             "/api/clients?search=zzz-no-match",
@@ -1307,15 +1308,8 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(b["is_archived"], true);
-        let (s, _h, b) = raw_request(
-            &app,
-            Method::GET,
-            "/api/clients",
-            None,
-            Some(&cookie),
-            None,
-        )
-        .await;
+        let (s, _h, b) =
+            raw_request(&app, Method::GET, "/api/clients", None, Some(&cookie), None).await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(b.as_array().unwrap().len(), 0);
         let (s, _h, _b) = raw_request(
@@ -1432,7 +1426,7 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         assert_eq!(b["total"], 1);
         assert_eq!(b["items"][0]["id"], project_id);
-        let (s, _h, b) = raw_request(
+        let (_s, _h, b) = raw_request(
             &app,
             Method::GET,
             "/api/projects?status=completed",
@@ -1448,7 +1442,10 @@ mod tests {
             &app,
             Method::POST,
             "/api/projects",
-            Some(project_payload(&format!("P3-{tag}"), &format!("Proj2 {tag}"))),
+            Some(project_payload(
+                &format!("P3-{tag}"),
+                &format!("Proj2 {tag}"),
+            )),
             Some(&cookie),
             Some(&csrf),
         )
@@ -1467,7 +1464,7 @@ mod tests {
         assert_eq!(b["total"], 2);
         assert_eq!(b["items"].as_array().unwrap().len(), 1);
         let first_id = b["items"][0]["id"].clone();
-        let (s, _h, b) = raw_request(
+        let (_s, _h, b) = raw_request(
             &app,
             Method::GET,
             "/api/projects?page=2&page_size=1&sort=created_at&order=asc",
@@ -1480,9 +1477,15 @@ mod tests {
         assert_ne!(b["items"][0]["id"], first_id);
 
         // GET detail + archive/restore.
-        let (s, _h, b) =
-            raw_request(&app, Method::GET, &format!("/api/projects/{project_id}"), None, Some(&cookie), None)
-                .await;
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::GET,
+            &format!("/api/projects/{project_id}"),
+            None,
+            Some(&cookie),
+            None,
+        )
+        .await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(b["estimated_budget"], 150000075);
         let (s, _h, _b) = raw_request(
@@ -1496,7 +1499,7 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::OK);
         // Archived projects excluded by default.
-        let (s, _h, b) = raw_request(
+        let (_s, _h, b) = raw_request(
             &app,
             Method::GET,
             "/api/projects?include_archived=true",
@@ -1582,9 +1585,15 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::CONFLICT, "body: {b}");
-        let (s, _h, b) =
-            raw_request(&app, Method::GET, &format!("/api/projects/{id}"), None, Some(&cookie), None)
-                .await;
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::GET,
+            &format!("/api/projects/{id}"),
+            None,
+            Some(&cookie),
+            None,
+        )
+        .await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(b["name"], "Stale v2");
         assert_eq!(b["version"], 2);
@@ -1644,7 +1653,7 @@ mod tests {
                 raw_request(&app, Method::GET, &uri, None, Some(&cookie_b), None).await;
             assert_eq!(s, StatusCode::NOT_FOUND, "{uri}");
         }
-        let (s, _h, b) = raw_request(
+        let (_s, _h, b) = raw_request(
             &app,
             Method::GET,
             "/api/clients",
@@ -1654,7 +1663,7 @@ mod tests {
         )
         .await;
         assert!(b.as_array().unwrap().is_empty());
-        let (s, _h, b) = raw_request(
+        let (_s, _h, b) = raw_request(
             &app,
             Method::GET,
             "/api/projects",
@@ -1732,8 +1741,15 @@ mod tests {
         let app = auth_app(pool.clone(), 100);
 
         // Admin creates one project to act on.
-        let (cookie_admin, csrf_admin) =
-            login_as(&app, &pool, &org_id, &format!("{tag}-admin"), Role::CompanyAdmin, "admin pass 123").await;
+        let (cookie_admin, csrf_admin) = login_as(
+            &app,
+            &pool,
+            &org_id,
+            &format!("{tag}-admin"),
+            Role::CompanyAdmin,
+            "admin pass 123",
+        )
+        .await;
         let (s, _h, b) = raw_request(
             &app,
             Method::POST,
@@ -1759,8 +1775,15 @@ mod tests {
                 login_as(&app, &pool, &org_id, &suffix, role, "role pass 1234").await;
 
             // View is allowed for every role.
-            let (s, _h, _b) =
-                raw_request(&app, Method::GET, "/api/projects", None, Some(&cookie), None).await;
+            let (s, _h, _b) = raw_request(
+                &app,
+                Method::GET,
+                "/api/projects",
+                None,
+                Some(&cookie),
+                None,
+            )
+            .await;
             assert_eq!(s, StatusCode::OK, "{role:?} list projects");
             let (s, _h, _b) = raw_request(
                 &app,
@@ -1785,7 +1808,11 @@ mod tests {
             .await;
             assert_eq!(
                 s,
-                if can_edit { StatusCode::OK } else { StatusCode::FORBIDDEN },
+                if can_edit {
+                    StatusCode::OK
+                } else {
+                    StatusCode::FORBIDDEN
+                },
                 "{role:?} create client"
             );
 
@@ -1801,7 +1828,11 @@ mod tests {
             .await;
             assert_eq!(
                 s,
-                if can_edit { StatusCode::OK } else { StatusCode::FORBIDDEN },
+                if can_edit {
+                    StatusCode::OK
+                } else {
+                    StatusCode::FORBIDDEN
+                },
                 "{role:?} create project"
             );
 
@@ -1839,7 +1870,9 @@ mod tests {
             // forbidden roles must get 403 regardless.
             if can_edit {
                 assert!(
-                    s == StatusCode::OK || s == StatusCode::CONFLICT || s == StatusCode::UNPROCESSABLE_ENTITY,
+                    s == StatusCode::OK
+                        || s == StatusCode::CONFLICT
+                        || s == StatusCode::UNPROCESSABLE_ENTITY,
                     "{role:?} edit project unexpected {s}"
                 );
             } else {
@@ -1890,8 +1923,15 @@ mod tests {
             }
         }
 
-        let (s, _h, b) =
-            raw_request(&app, Method::GET, "/api/dashboard", None, Some(&cookie), None).await;
+        let (s, _h, b) = raw_request(
+            &app,
+            Method::GET,
+            "/api/dashboard",
+            None,
+            Some(&cookie),
+            None,
+        )
+        .await;
         assert_eq!(s, StatusCode::OK, "body: {b}");
         // archived project excluded entirely
         assert_eq!(b["total_projects"], 2);
@@ -1937,7 +1977,11 @@ mod tests {
 
         // Apply migrations v1 and v2 manually (the Phase-2 state).
         for version in [1i64, 2] {
-            let mig = MIGRATOR.iter().find(|m| m.version == version).unwrap().clone();
+            let mig = MIGRATOR
+                .iter()
+                .find(|m| m.version == version)
+                .unwrap()
+                .clone();
             for stmt in mig.sql.split(';').map(str::trim).filter(|s| !s.is_empty()) {
                 sqlx::query(stmt).execute(&pool).await.unwrap();
             }
@@ -2000,13 +2044,12 @@ mod tests {
                 .unwrap();
         assert_eq!(v, "3");
         // Existing org kept; currency defaulted.
-        let (name, currency): (String, String) = sqlx::query_as(
-            "SELECT name, currency_code FROM organizations WHERE id = ?",
-        )
-        .bind(&org_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let (name, currency): (String, String) =
+            sqlx::query_as("SELECT name, currency_code FROM organizations WHERE id = ?")
+                .bind(&org_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(name, "Old Org");
         assert_eq!(currency, "BDT");
         let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
@@ -2039,5 +2082,4 @@ mod tests {
             .unwrap();
         admin.close().await;
     }
-
 }
