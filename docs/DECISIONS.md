@@ -33,7 +33,8 @@ All versions are current stable releases, resolved from the committed lockfiles
 | React / react-dom | 19.3.1 | Current stable |
 | Vite | 7.3.8 | Current stable; `--mode desktop` selects the Tauri API client at build time |
 | TypeScript | 5.9.3 | `strict` + solution-style tsconfig project references |
-| vitest | 3.2.7 | Unit tests (jsdom + Testing Library) |
+| vitest | 5.1.2 | Unit tests (jsdom + Testing Library); upgraded from 3.x to clear audit advisories |
+| jsdom | 29.1.1 | DOM environment for vitest; upgraded from 26.x to clear audit advisories |
 | @testing-library/react / jest-dom / user-event | 16.x / 6.x / 14.x | Component tests incl. UI error-state coverage |
 | eslint + typescript-eslint + react-hooks | 9.x / 8.x / 7.x | Lint gate (`npm run lint`) |
 
